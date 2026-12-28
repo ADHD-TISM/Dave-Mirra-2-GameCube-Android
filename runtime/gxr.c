@@ -468,6 +468,14 @@ static void decode_tex(RGBA *out, const uint8_t *src, int fmt, int w, int h, con
         }
 }
 
+/* Shadow of the GL state that set_state, bind_textures and apply_state set: a value equal to the
+   last one sent is not sent again (every call costs driver time, most on phones). Code that changes
+   this state elsewhere (EFB copies, present, snapshots) calls gs_lost(); get_texture keeps tex[]. */
+static struct { GLuint fbo, vao, prog, tex[8], smp[8]; GLint vp[4], sc[4]; double dr[2];
+                int unit, scis, cull, zt, zf, zm, cm, bl, beq, bsf, bdf; } gs;
+static void gs_lost(void) { memset(&gs, 0xFF, sizeof gs); }   /* matches no real value (doubles: NaN) */
+#define GS(f, v) (gs.f != (v) ? (gs.f = (v), 1) : 0)
+
 typedef struct { uint32_t addr, w, h, fmt, tlut, tfmt; uint64_t hash; GLuint tex; unsigned frame, checked; } TexEnt;
 #define TEXN 4096
 static TexEnt texc[TEXN];
@@ -525,6 +533,7 @@ static GLuint get_texture(int map, int *tw, int *th) {
     if ((size_t)w * h > cap) { cap = (size_t)w * h; buf = realloc(buf, cap * sizeof(RGBA)); if (!buf) fatal("oom"); }
     decode_tex(buf, ram(addr), fmt, w, h, tmem + (tl_off & 0xFFFFF), tfmt);
     glBindTexture(GL_TEXTURE_2D, e->tex);
+    if (gs.unit >= 0 && gs.unit < 8) gs.tex[gs.unit] = e->tex;
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, buf);
     /* shortcut: mip levels are made by the GPU from level 0, not decoded from the game's own levels */
@@ -539,7 +548,8 @@ static GLuint get_texture(int map, int *tw, int *th) {
 typedef struct {
     uint32_t nstages, col[16], alp[16], tref[8], ksel[8], acomp, dstalpha, q, gpu;
 } TevKey;
-typedef struct { TevKey k; GLuint prog; GLint u_reg, u_konst, u_aref, u_dsta; } Prog;
+typedef struct { TevKey k; GLuint prog; GLint u_reg, u_konst, u_aref, u_dsta;
+                 int sent; float reg[16], konst[16], dsta; GLint aref[2]; } Prog;   /* sent: uniform values below are the program's */
 static Prog *progs; static int nprogs, progs_cap;
 const char *shader_dump_dir;
 
@@ -779,7 +789,7 @@ static Prog *get_prog(const TevKey *k) {
     for (int i = 0; i < 8; i++) { char nm[4] = {'s', (char)('0' + i), 0}; glUniform1i(glGetUniformLocation(p, nm), i); }
     if (nprogs == progs_cap) { progs_cap = progs_cap ? progs_cap * 2 : 64; progs = realloc(progs, progs_cap * sizeof *progs); if (!progs) fatal("oom"); }
     Prog *r = &progs[nprogs++];
-    r->k = *k; r->prog = p;
+    r->k = *k; r->prog = p; r->sent = 0; gs.prog = p;
     r->u_reg = glGetUniformLocation(p, "reg"); r->u_konst = glGetUniformLocation(p, "konst");
     r->u_aref = glGetUniformLocation(p, "aref"); r->u_dsta = glGetUniformLocation(p, "dsta");
     return r;
@@ -811,6 +821,7 @@ static void make_efb(void) {
     glBindBuffer(GL_UNIFORM_BUFFER, ubo);
     glBufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)cst_cap * 16, NULL, GL_STREAM_DRAW);
     glBindBufferBase(GL_UNIFORM_BUFFER, 0, ubo);
+    gs_lost();
     logf_("gxr: transform and lighting on the %s (constant stream %d vec4)\n", gxr_cpu_tl ? "CPU" : "GPU", cst_cap);
 }
 
@@ -823,42 +834,71 @@ static int ready(void) {
 }
 
 static void set_state(void) {
-    glBindFramebuffer(GL_FRAMEBUFFER, efb_fbo);
-    glBindVertexArray(vao);
+    if (GS(fbo, efb_fbo)) glBindFramebuffer(GL_FRAMEBUFFER, efb_fbo);
+    if (GS(vao, vao)) glBindVertexArray(vao);
     /* viewport (XF regs 0x1a-0x1f: wd/2, -ht/2, zrange, xorig+342, yorig+342, far) */
     float sx = xrf(0x1A), sy = xrf(0x1B), sz = xrf(0x1C), ox = xrf(0x1D), oy = xrf(0x1E), oz = xrf(0x1F);
     float left = ox - 342 - fabsf(sx), top = oy - 342 - fabsf(sy);
-    glViewport((GLint)lroundf(left * SCALE), (GLint)lroundf(top * SCALE), (GLsizei)lroundf(2 * fabsf(sx) * SCALE), (GLsizei)lroundf(2 * fabsf(sy) * SCALE));
+    GLint vp[4] = {(GLint)lroundf(left * SCALE), (GLint)lroundf(top * SCALE), (GLsizei)lroundf(2 * fabsf(sx) * SCALE), (GLsizei)lroundf(2 * fabsf(sy) * SCALE)};
+    if (memcmp(vp, gs.vp, sizeof vp)) { memcpy(gs.vp, vp, sizeof vp); glViewport(vp[0], vp[1], vp[2], vp[3]); }
     double n = (oz - sz) / 16777215.0, f = oz / 16777215.0;
-    glDepthRange(n < 0 ? 0 : n > 1 ? 1 : n, f < 0 ? 0 : f > 1 ? 1 : f);
+    n = n < 0 ? 0 : n > 1 ? 1 : n; f = f < 0 ? 0 : f > 1 ? 1 : f;
+    if (GS(dr[0], n) | GS(dr[1], f)) glDepthRange(n, f);
     /* scissor (BP 0x20/0x21, +342 offset; BP 0x59 offset in 2-pixel units) */
     uint32_t s0 = bp_reg[0x20], s1 = bp_reg[0x21], so = bp_reg[0x59];
     int offx = (int)(so & 0x3FF) * 2 - 342, offy = (int)((so >> 10) & 0x3FF) * 2 - 342;
     int st = (int)(s0 & 0x7FF) - 342, sl = (int)((s0 >> 12) & 0x7FF) - 342;
     int sb = (int)(s1 & 0x7FF) - 342, sr = (int)((s1 >> 12) & 0x7FF) - 342;
     (void)offx; (void)offy;
-    glEnable(GL_SCISSOR_TEST);
-    glScissor(sl * SCALE, st * SCALE, (sr - sl + 1) * SCALE, (sb - st + 1) * SCALE);
+    if (GS(scis, 1)) glEnable(GL_SCISSOR_TEST);
+    GLint sc[4] = {sl * SCALE, st * SCALE, (sr - sl + 1) * SCALE, (sb - st + 1) * SCALE};
+    if (memcmp(sc, gs.sc, sizeof sc)) { memcpy(gs.sc, sc, sizeof sc); glScissor(sc[0], sc[1], sc[2], sc[3]); }
     /* cull: GENMODE bits 14-15, hardware values: 1 back, 2 front, 3 all */
-    uint32_t cull = (bp_reg[0x00] >> 14) & 3;
-    if (!cull) glDisable(GL_CULL_FACE);
-    else { glEnable(GL_CULL_FACE); glFrontFace(GL_CCW); glCullFace(cull == 1 ? GL_BACK : cull == 2 ? GL_FRONT : GL_FRONT_AND_BACK); }
+    int cull = (int)((bp_reg[0x00] >> 14) & 3);
+    if (GS(cull, cull)) {
+        if (!cull) glDisable(GL_CULL_FACE);
+        else { glEnable(GL_CULL_FACE); glFrontFace(GL_CCW); glCullFace(cull == 1 ? GL_BACK : cull == 2 ? GL_FRONT : GL_FRONT_AND_BACK); }
+    }
     /* depth */
     uint32_t z = bp_reg[0x40];
     static const GLenum zf[8] = {GL_NEVER, GL_LESS, GL_EQUAL, GL_LEQUAL, GL_GREATER, GL_NOTEQUAL, GL_GEQUAL, GL_ALWAYS};
-    if (z & 1) { glEnable(GL_DEPTH_TEST); glDepthFunc(zf[(z >> 1) & 7]); } else glDisable(GL_DEPTH_TEST);
-    glDepthMask((z & 1) && (z & 0x10));
+    if (GS(zt, (int)(z & 1))) { if (z & 1) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST); }
+    if ((z & 1) && GS(zf, (int)((z >> 1) & 7))) glDepthFunc(zf[(z >> 1) & 7]);
+    if (GS(zm, (int)((z & 1) && (z & 0x10)))) glDepthMask((z & 1) && (z & 0x10));
     /* blend */
     uint32_t bm = bp_reg[0x41];
     int pfmt = bp_reg[0x43] & 7;
-    glColorMask((bm >> 3) & 1, (bm >> 3) & 1, (bm >> 3) & 1, ((bm >> 4) & 1) && pfmt == 1);
+    int c = (bm >> 3) & 1, a = ((bm >> 4) & 1) && pfmt == 1;
+    if (GS(cm, c | a << 1)) glColorMask(c, c, c, a);
+    if (GS(bl, (int)(bm & 1))) { if (bm & 1) glEnable(GL_BLEND); else glDisable(GL_BLEND); }
     if (bm & 1) {
         static const GLenum sf[8] = {GL_ZERO, GL_ONE, GL_DST_COLOR, GL_ONE_MINUS_DST_COLOR, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA};
         static const GLenum df[8] = {GL_ZERO, GL_ONE, GL_SRC_COLOR, GL_ONE_MINUS_SRC_COLOR, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA};
-        glEnable(GL_BLEND);
-        if (bm & 0x800) { glBlendEquation(GL_FUNC_REVERSE_SUBTRACT); glBlendFunc(GL_ONE, GL_ONE); }
-        else { glBlendEquation(GL_FUNC_ADD); glBlendFunc(sf[(bm >> 8) & 7], df[(bm >> 5) & 7]); }
-    } else glDisable(GL_BLEND);
+        int sub = (bm & 0x800) != 0;
+        int s = sub ? GL_ONE : (int)sf[(bm >> 8) & 7], d = sub ? GL_ONE : (int)df[(bm >> 5) & 7];
+        if (GS(beq, sub)) glBlendEquation(sub ? GL_FUNC_REVERSE_SUBTRACT : GL_FUNC_ADD);
+        if (GS(bsf, s) | GS(bdf, d)) glBlendFunc((GLenum)s, (GLenum)d);
+    }
+}
+
+static void use_unit(int u) { if (GS(unit, u)) glActiveTexture(GL_TEXTURE0 + (GLenum)u); }
+static void bind_tex(int u, GLuint t) { use_unit(u); if (GS(tex[u], t)) glBindTexture(GL_TEXTURE_2D, t); }
+
+/* Wrap and filter live in sampler objects, one per used combination, bound per unit: setting them
+   on the texture per batch made the driver re-check the texture every time. */
+static GLuint sampler(uint32_t key) {   /* key: wrap s (2 bits), wrap t (2), mag (1), min (3) */
+    static GLuint smp[256];
+    if (!smp[key]) {
+        static const GLenum wr[4] = {GL_CLAMP_TO_EDGE, GL_REPEAT, GL_MIRRORED_REPEAT, GL_REPEAT};
+        static const GLenum mf[8] = {GL_NEAREST, GL_NEAREST_MIPMAP_NEAREST, GL_NEAREST_MIPMAP_LINEAR, GL_NEAREST,
+                                     GL_LINEAR, GL_LINEAR_MIPMAP_NEAREST, GL_LINEAR_MIPMAP_LINEAR, GL_LINEAR};
+        glGenSamplers(1, &smp[key]);
+        glSamplerParameteri(smp[key], GL_TEXTURE_WRAP_S, (GLint)wr[key & 3]);
+        glSamplerParameteri(smp[key], GL_TEXTURE_WRAP_T, (GLint)wr[(key >> 2) & 3]);
+        glSamplerParameteri(smp[key], GL_TEXTURE_MAG_FILTER, (key >> 4) & 1 ? GL_LINEAR : GL_NEAREST);
+        glSamplerParameteri(smp[key], GL_TEXTURE_MIN_FILTER, (GLint)mf[key >> 5]);
+    }
+    return smp[key];
 }
 
 static void bind_textures(const TevKey *k) {
@@ -866,25 +906,18 @@ static void bind_textures(const TevKey *k) {
         uint32_t tr = k->tref[n / 2] >> ((n & 1) ? 12 : 0);
         if (!((tr >> 6) & 1)) continue;
         int map = tr & 7, w, h;
+        use_unit(map);   /* before get_texture: an upload binds on the active unit */
         GLuint t = get_texture(map, &w, &h);
-        glActiveTexture(GL_TEXTURE0 + map);
-        glBindTexture(GL_TEXTURE_2D, t);
+        bind_tex(map, t);
         if (!t) continue;
         uint32_t m0 = bp_reg[(map < 4 ? 0x80 + map : 0xA0 + map - 4)];
-        static const GLenum wr[4] = {GL_CLAMP_TO_EDGE, GL_REPEAT, GL_MIRRORED_REPEAT, GL_REPEAT};
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wr[m0 & 3]);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wr[(m0 >> 2) & 3]);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (m0 >> 4) & 1 ? GL_LINEAR : GL_NEAREST);
         /* GX min filter: 0 near, 1 near/mip near, 2 near/mip lin, 4 lin, 5 lin/mip near, 6 lin/mip lin;
            MODE1 bits 8-15 = max LOD in 1/16 (0: no mips) */
         uint32_t minf = (m0 >> 5) & 7, maxlod = (bp_reg[(map < 4 ? 0x84 + map : 0xA4 + map - 4)] >> 8) & 0xFF;
-        static const GLenum mf[8] = {GL_NEAREST, GL_NEAREST_MIPMAP_NEAREST, GL_NEAREST_MIPMAP_LINEAR, GL_NEAREST,
-                                     GL_LINEAR, GL_LINEAR_MIPMAP_NEAREST, GL_LINEAR_MIPMAP_LINEAR, GL_LINEAR};
-        GLenum f = mf[minf];
-        if (!maxlod) f = minf >= 4 ? GL_LINEAR : GL_NEAREST;
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, f);
+        if (!maxlod) minf = minf >= 4 ? 4 : 0;
+        GLuint s = sampler((m0 & 0x1F) | minf << 5);
+        if (GS(smp[map], s)) glBindSampler((GLuint)map, s);
     }
-    glActiveTexture(GL_TEXTURE0);
 }
 
 static void tev_regs(float *out, uint32_t (*r)[2], int konst) {
@@ -983,14 +1016,16 @@ static void apply_state(void) {
     uint64_t t2 = TNOW();
     bind_textures(&k);
     uint64_t t3 = TNOW(); t_tex += t3 - t2; t_gl += t2 - t1;
-    glUseProgram(pr->prog);
+    if (GS(prog, pr->prog)) glUseProgram(pr->prog);
+    /* uniforms are program state: compared with what this program last got */
     float f[16];
-    tev_regs(f, creg, 0); glUniform4fv(pr->u_reg, 4, f);
-    tev_regs(f, kreg, 1); glUniform4fv(pr->u_konst, 4, f);
+    tev_regs(f, creg, 0); if (!pr->sent || memcmp(f, pr->reg, sizeof f)) { memcpy(pr->reg, f, sizeof f); glUniform4fv(pr->u_reg, 4, f); }
+    tev_regs(f, kreg, 1); if (!pr->sent || memcmp(f, pr->konst, sizeof f)) { memcpy(pr->konst, f, sizeof f); glUniform4fv(pr->u_konst, 4, f); }
     GLint ar[4] = {(GLint)(bp_reg[0xF3] & 255), (GLint)((bp_reg[0xF3] >> 8) & 255), 0, 0};
-    glUniform4iv(pr->u_aref, 1, ar);
+    if (!pr->sent || memcmp(ar, pr->aref, sizeof pr->aref)) { memcpy(pr->aref, ar, sizeof pr->aref); glUniform4iv(pr->u_aref, 1, ar); }
     float da[4] = {(bp_reg[0x42] & 255) / 255.f, 0, 0, 0};
-    glUniform4fv(pr->u_dsta, 1, da);
+    if (!pr->sent || da[0] != pr->dsta) { pr->dsta = da[0]; glUniform4fv(pr->u_dsta, 1, da); }
+    pr->sent = 1;
     t_gl += TNOW() - t3;
 }
 
@@ -1045,7 +1080,7 @@ static void efb_blit(GLuint from, GLuint to) {
     glBindFramebuffer(GL_READ_FRAMEBUFFER, from); glBindFramebuffer(GL_DRAW_FRAMEBUFFER, to);
     glBlitFramebuffer(0, 0, EFB_W * SCALE, EFB_H * SCALE, 0, 0, EFB_W * SCALE, EFB_H * SCALE, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT, GL_NEAREST);
     glBindFramebuffer(GL_FRAMEBUFFER, efb_fbo);
-    gxr_dirty = 1;   /* scissor and framebuffer state go back on the next draw */
+    gxr_dirty = 1; gs_lost();   /* scissor and framebuffer state go back on the next draw */
 }
 static void snap_save(struct GxSnap **sp) {
     if (!*sp) {
@@ -1189,7 +1224,7 @@ static void efb_copy(uint32_t cmd) {
         extern int gx_dl_depth;
         if (tlc_every && !gx_dl_depth && gxr_frames % (unsigned)tlc_every == 0) { snap_save(&snap0); gx_rec_start(); tlc_armed = 1; }
     }
-    gxr_dirty = 1;   /* the copy and the present left other framebuffer and scissor state bound */
+    gxr_dirty = 1; gs_lost();   /* the copy and the present left other framebuffer, scissor and texture state bound */
 }
 
 /* --shot DIR: every shot_every-th presented frame is written as DIR/frame_NNNNN.ppm (at most shot_max). */

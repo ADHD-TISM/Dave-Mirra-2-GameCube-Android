@@ -57,6 +57,9 @@ enum {
     X(void, glTexSubImage2D, (GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void *)) \
     X(void, glTexParameteri, (GLenum, GLenum, GLint)) \
     X(void, glActiveTexture, (GLenum)) \
+    X(void, glGenSamplers, (GLsizei, GLuint *)) \
+    X(void, glBindSampler, (GLuint, GLuint)) \
+    X(void, glSamplerParameteri, (GLuint, GLenum, GLint)) \
     X(void, glGenFramebuffers, (GLsizei, GLuint *)) \
     X(void, glBindFramebuffer, (GLenum, GLuint)) \
     X(void, glFramebufferTexture2D, (GLenum, GLenum, GLenum, GLuint, GLint)) \
