@@ -267,7 +267,9 @@ void gx_fifo_write(const void *data, int n) {
         gx_kick();
         while (h + n - atomic_load_explicit(&tail, memory_order_acquire) > RING) usleep(100);
     }
-    for (int k = 0; k < n; k++) ring[(h + k) & (RING - 1)] = d[k];
+    uint32_t at = h & (RING - 1);
+    if (at + n <= RING) { if (n == 4) memcpy(ring + at, d, 4); else memcpy(ring + at, d, n); }   /* 4: inline */
+    else for (int k = 0; k < n; k++) ring[(h + k) & (RING - 1)] = d[k];
     pending += n;
     /* big enough, or maybe a draw-done / token write (BP 0x45, 0x48) the game will wait for */
     if (pending >= 4096 || (n == 4 && (d[0] == 0x45 || d[0] == 0x48))) gx_kick();

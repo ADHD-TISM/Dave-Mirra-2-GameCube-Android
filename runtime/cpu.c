@@ -81,7 +81,7 @@ static double deq(uint32_t a, int type, int scale, int *sz) {
     if (scale & 32) scale -= 64;
     return RS(v * pow2(-scale));
 }
-void psq_load(int fr, uint32_t a, int w, int i) {
+void psq_load_q(int fr, uint32_t a, int w, int i) {
     uint32_t g = P.gqr[i];
     int type = (g >> 16) & 7, scale = (g >> 24) & 63, sz;
     P.ps0[fr] = deq(a, type, scale, &sz);
@@ -99,7 +99,7 @@ static void q(uint32_t a, double v, int type, int scale, int *sz) {
     }
     WF32(a, v); *sz = 4;
 }
-void psq_store(int fr, uint32_t a, int w, int i) {
+void psq_store_q(int fr, uint32_t a, int w, int i) {
     uint32_t g = P.gqr[i];
     int type = g & 7, scale = (g >> 8) & 63, sz;
     q(a, P.ps0[fr], type, scale, &sz);

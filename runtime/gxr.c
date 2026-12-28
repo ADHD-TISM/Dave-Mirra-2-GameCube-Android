@@ -30,7 +30,7 @@ static unsigned frame_no;
 int debug_colors;
 uint64_t gxr_draws, gxr_frames;
 
-static GLuint efb_fbo, efb_color, efb_depth, vao, vbo, ebo;
+static GLuint efb_fbo, efb_color, efb_depth, vao;
 
 /* ---------------------------------------------------------------- vertices */
 typedef struct { float pos[4], c0[4], c1[4], tc[8][3]; } FV;         /* one decoded vertex */
@@ -159,7 +159,10 @@ static float cst[CST_MAX][4]; static int cst_n;
 static unsigned epoch = 1;   /* batch number: a slot from another batch is stale; 0 = invalid */
 static unsigned m_ep[64], p_ep[64], l_ep, rec_ep; static int m_slot[64], p_slot[64], l_slot, rec_slot;
 static float rec_last[12][4];
-static GLuint ubo;
+typedef struct { GLuint id; GLenum tgt; GLsizeiptr size, off; } Ring;   /* stream buffers: ring_put */
+static Ring rv = {0, GL_ARRAY_BUFFER, 8 << 20, 0}, ri = {0, GL_ELEMENT_ARRAY_BUFFER, 2 << 20, 0},
+            ru = {0, GL_UNIFORM_BUFFER, 4 << 20, 0};
+static GLint ubo_align = 256;
 
 void gxr_xf_touch(uint32_t a) {
     int k;
@@ -801,17 +804,20 @@ static void make_efb(void) {
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) fatal("EFB framebuffer incomplete");
     glClearColor(0, 0, 0, 1); glClearDepth(1); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     glGenVertexArrays(1, &vao); glBindVertexArray(vao);
-    glGenBuffers(1, &vbo); glGenBuffers(1, &ebo);
-    glBindBuffer(GL_ARRAY_BUFFER, vbo); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
     for (int i = 0; i < 3; i++) glEnableVertexAttribArray(i);   /* the pointers follow the stride: set_layout */
     GLint mb = 0; glGetIntegerv(GL_MAX_UNIFORM_BLOCK_SIZE, &mb);
     cst_cap = mb / 16 < CST_MAX ? mb / 16 : CST_MAX;
     if (cst_cap < 1024) cst_cap = 1024;   /* GL 3.3 and ES 3.0 both guarantee 16 KB */
-    glGenBuffers(1, &ubo);
-    glBindBuffer(GL_UNIFORM_BUFFER, ubo);
-    glBufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)cst_cap * 16, NULL, GL_STREAM_DRAW);
-    glBindBufferBase(GL_UNIFORM_BUFFER, 0, ubo);
+    glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &ubo_align);
+    if (ubo_align < 16) ubo_align = 16;
+    Ring *rs[3] = {&rv, &ri, &ru};
+    for (int i = 0; i < 3; i++) {   /* the element buffer binding is the VAO's */
+        glGenBuffers(1, &rs[i]->id); glBindBuffer(rs[i]->tgt, rs[i]->id);
+        glBufferData(rs[i]->tgt, rs[i]->size, NULL, GL_STREAM_DRAW);
+    }
     logf_("gxr: transform and lighting on the %s (constant stream %d vec4)\n", gxr_cpu_tl ? "CPU" : "GPU", cst_cap);
+    { const char *v = (const char *)glGetString(GL_VENDOR), *r = (const char *)glGetString(GL_RENDERER);
+      logf_("gxr: GL %s / %s\n", v ? v : "?", r ? r : "?"); }
 }
 
 void gxr_after_present(GLuint tex, int w, int h);
@@ -910,46 +916,61 @@ static int bn_v, bn_i; static GLenum bmode;
 #define BATCH_MAX_V 65535   /* 16-bit indices */
 
 static int bn_tex = -1;   /* texture coordinates per vertex in this batch */
-static void set_layout(int ntex) {
+static void set_layout(int ntex, GLintptr at) {   /* at: the batch's offset in the vertex buffer */
     static int now = -1;
     int gpu = !gxr_cpu_tl;
-    if (now == ntex * 2 + gpu) return;
+    #define AT(o) (void *)(at + (GLintptr)(o))
     if (gpu) {
         GLsizei st = (GLsizei)GG_STRIDE(ntex);
-        glVertexAttribPointer(0, 4, GL_FLOAT, 0, st, (void *)offsetof(GG, pos));
-        glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, 1, st, (void *)offsetof(GG, c0));
-        glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, 1, st, (void *)offsetof(GG, c1));
-        glEnableVertexAttribArray(11); glVertexAttribPointer(11, 4, GL_FLOAT, 0, st, (void *)offsetof(GG, nrm));
-        for (int t = 0; t < 8; t++) {
-            if (t < ntex) { glEnableVertexAttribArray(3 + t); glVertexAttribPointer(3 + t, 4, GL_FLOAT, 0, st, (void *)(offsetof(GG, tc) + 16 * t)); }
-            else glDisableVertexAttribArray(3 + t);
-        }
+        glVertexAttribPointer(0, 4, GL_FLOAT, 0, st, AT(offsetof(GG, pos)));
+        glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, 1, st, AT(offsetof(GG, c0)));
+        glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, 1, st, AT(offsetof(GG, c1)));
+        glVertexAttribPointer(11, 4, GL_FLOAT, 0, st, AT(offsetof(GG, nrm)));
+        for (int t = 0; t < ntex; t++) glVertexAttribPointer(3 + t, 4, GL_FLOAT, 0, st, AT(offsetof(GG, tc) + 16 * t));
     } else {
         GLsizei st = (GLsizei)GV_STRIDE(ntex);
-        glVertexAttribPointer(0, 4, GL_FLOAT, 0, st, (void *)offsetof(GV, pos));
-        glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, 1, st, (void *)offsetof(GV, c0));
-        glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, 1, st, (void *)offsetof(GV, c1));
-        glDisableVertexAttribArray(11);
-        for (int t = 0; t < 8; t++) {
-            if (t < ntex) { glEnableVertexAttribArray(3 + t); glVertexAttribPointer(3 + t, 3, GL_FLOAT, 0, st, (void *)(offsetof(GV, tc) + 12 * t)); }
-            else glDisableVertexAttribArray(3 + t);
-        }
+        glVertexAttribPointer(0, 4, GL_FLOAT, 0, st, AT(offsetof(GV, pos)));
+        glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, 1, st, AT(offsetof(GV, c0)));
+        glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, 1, st, AT(offsetof(GV, c1)));
+        for (int t = 0; t < ntex; t++) glVertexAttribPointer(3 + t, 3, GL_FLOAT, 0, st, AT(offsetof(GV, tc) + 12 * t));
     }
+    #undef AT
+    if (now == ntex * 2 + gpu) return;
+    if (gpu) glEnableVertexAttribArray(11); else glDisableVertexAttribArray(11);
+    for (int t = 0; t < 8; t++) if (t < ntex) glEnableVertexAttribArray(3 + t); else glDisableVertexAttribArray(3 + t);
     now = ntex * 2 + gpu;
+}
+/* Stream buffers: each batch appends its vertices, indices and constants. A buffer is orphaned only
+   when it is full, so a range the GPU may still read is never written again (unsynchronized maps are
+   safe), and the driver makes no new buffer per batch. keep: bytes from the offset that must fit
+   (the uniform range bound for the batch is longer than what it writes; it reads only what it wrote). */
+static GLintptr ring_put(Ring *r, const void *src, GLsizeiptr n, GLsizeiptr keep, GLsizeiptr align) {
+    GLintptr o = (r->off + align - 1) / align * align;
+    if (o + keep > r->size) {
+        if (keep > r->size) r->size = keep * 2;
+        glBufferData(r->tgt, r->size, NULL, GL_STREAM_DRAW);
+        o = 0;
+    }
+    void *p = n > 0 ? glMapBufferRange(r->tgt, o, n, GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_UNSYNCHRONIZED_BIT) : NULL;
+    if (p) { memcpy(p, src, (size_t)n); if (!glUnmapBuffer(r->tgt)) p = NULL; }   /* unmap failed: the store was lost */
+    if (!p && n > 0) glBufferSubData(r->tgt, o, n, src);
+    r->off = o + n;
+    return o;
 }
 static void flush(void) {
     if (bn_i) {
         uint64_t t = TNOW();
-        glBindBuffer(GL_ARRAY_BUFFER, vbo);
-        set_layout(bn_tex);
-        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)((gxr_cpu_tl ? GV_STRIDE(bn_tex) : GG_STRIDE(bn_tex)) * bn_v), verts, GL_STREAM_DRAW);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)2 * bn_i, idx, GL_STREAM_DRAW);
-        if (!gxr_cpu_tl) {   /* orphan, then fill: the previous batch may still be reading it */
-            glBindBuffer(GL_UNIFORM_BUFFER, ubo);
-            glBufferData(GL_UNIFORM_BUFFER, (GLsizeiptr)cst_cap * 16, NULL, GL_STREAM_DRAW);
-            glBufferSubData(GL_UNIFORM_BUFFER, 0, (GLsizeiptr)cst_n * 16, cst);
+        GLsizeiptr vn = (GLsizeiptr)((gxr_cpu_tl ? GV_STRIDE(bn_tex) : GG_STRIDE(bn_tex)) * bn_v);
+        glBindBuffer(GL_ARRAY_BUFFER, rv.id);
+        set_layout(bn_tex, ring_put(&rv, verts, vn, vn, 16));
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ri.id);
+        GLintptr io = ring_put(&ri, idx, (GLsizeiptr)2 * bn_i, (GLsizeiptr)2 * bn_i, 4);
+        if (!gxr_cpu_tl) {
+            glBindBuffer(GL_UNIFORM_BUFFER, ru.id);
+            GLintptr uo = ring_put(&ru, cst, (GLsizeiptr)cst_n * 16, (GLsizeiptr)cst_cap * 16, ubo_align);
+            glBindBufferRange(GL_UNIFORM_BUFFER, 0, ru.id, uo, (GLsizeiptr)cst_cap * 16);
         }
-        glDrawElements(bmode, bn_i, GL_UNSIGNED_SHORT, 0);
+        glDrawElements(bmode, bn_i, GL_UNSIGNED_SHORT, (void *)io);
         gxr_draws++;
         t_gl += TNOW() - t;
     }

@@ -220,7 +220,9 @@ void ppc_irq_check(uint32_t pc) {
     if (pi_pending()) { deliver(4, pc); return; }
     if (dec_pending()) { deliver(8, pc); return; }
 #ifdef __ANDROID__
-    /* SelectThread's idle loop: nothing runnable. Sleep instead of spinning, then look again. */
-    if (pc == 0x801021cc) { android_idle(); P.irq = 1; }
+    /* Waiting loops (recomp_ppc.py IDLE_LOOPS): SelectThread with nothing runnable, the movie player
+       waiting until its next frame is due (time base, its stop byte, its clock field: written by the host
+       clock and interrupt-side code, which ran above). Sleep instead of spinning, then look again. */
+    if (pc == 0x801021cc || pc == 0x800c8350) { android_idle(); P.irq = 1; }
 #endif
 }
