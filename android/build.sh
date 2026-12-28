@@ -2,7 +2,8 @@
 # Android build: sh android/build.sh [arm64-v8a] [x86_64]   (DEBUG=1 sh android/build.sh ... for a debuggable test build)
 #   build/android/<abi>/libdm2gc.so  the app's native part (runtime, no game code)
 #   build/android/<abi>/libgame.so   the game code: made from the player's own disc, never published
-#   build/android/dm2gc-test.apk     the app (no game code inside), signed with the release key if present
+#   build/android/dm2gc.apk          the app (no game code inside), signed with the release key if present
+#   build/android/dm2gc-debug.apk    the same, debuggable (DEBUG=1): never shipped (make_release takes dm2gc.apk)
 set -e
 cd "$(dirname "$0")/.."
 NDK=${NDK:-$HOME/Android/Sdk/ndk/30.0.16248370}
@@ -34,7 +35,9 @@ printf 'package dm2gc.app;\nfinal class BuildInfo { static final String RUNTIME 
 "$BT/d8.bat" --min-api 26 --lib "$JAR" --output $A $(find $A/classes -name '*.class')
 # players get a non-debuggable app; DEBUG=1 keeps it debuggable (adb test files, phone_run.sh, run-as)
 MAN=android/app/AndroidManifest.xml
-if [ -z "$DEBUG" ]; then
+OUT=build/android/dm2gc-debug.apk
+if [ "$DEBUG" != 1 ]; then
+  OUT=build/android/dm2gc.apk
   sed 's/ android:debuggable="true"//' $MAN > $A/AndroidManifest.xml; MAN=$A/AndroidManifest.xml
   grep -q debuggable $MAN && { echo "the manifest's debuggable flag was not removed"; exit 1; }
 fi
@@ -51,9 +54,9 @@ z.close()" )
 KS="$HOME/RecompKeys/dm2gc-release.jks"
 if [ -f "$KS" ]; then
   "$BT/apksigner.bat" sign --ks "$(cygpath -w "$KS")" --ks-key-alias dm2gc --ks-pass "file:$(cygpath -w "${KS%.jks}.pass")" \
-    --out build/android/dm2gc-test.apk $A/b.apk
+    --out $OUT $A/b.apk
 else
   echo "warning: no $KS, signing with the debug key"
-  "$BT/apksigner.bat" sign --ks "$HOME/.android/debug.keystore" --ks-pass pass:android --out build/android/dm2gc-test.apk $A/b.apk
+  "$BT/apksigner.bat" sign --ks "$HOME/.android/debug.keystore" --ks-pass pass:android --out $OUT $A/b.apk
 fi
-echo "built build/android/dm2gc-test.apk"
+echo "built $OUT"

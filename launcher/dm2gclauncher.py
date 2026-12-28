@@ -59,7 +59,7 @@ ADB_URL = "https://dl.google.com/android/repository/platform-tools_r37.0.3-win.z
 ADB_SHA256 = "89d108360a3bf2924d3bea837239edaccc22fd6ff5befd3787c4348a9fe4f09d"
 ADB_KEEP = ("adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll", "NOTICE.txt", "source.properties")
 APP_ID = "dm2gc.app"
-APK_NAMES = (("android", "Dave Mirra 2 GC.apk"), ("build", "android", "dm2gc-test.apk"))   # in a release, else a dev build
+APK_NAMES = (("android", "Dave Mirra 2 GC.apk"), ("build", "android", "dm2gc.apk"))   # in a release, else a dev build
 PHONE_DIR = "/sdcard/Android/data/%s/files" % APP_ID
 PHONE_PACK = "pack-from-pc.zip"                 # GameActivity.PC_PACK
 

@@ -39,7 +39,7 @@ def main(out, pyzip):
     exe = os.path.join(PROJECT, "build", "launcher", LAUNCHER)
     if not os.path.isfile(exe):          # checked before anything is written
         raise SystemExit("build the launcher first: sh launcher/pc/build.sh")
-    apk = os.path.join(PROJECT, "build", "android", "dm2gc-test.apk")
+    apk = os.path.join(PROJECT, "build", "android", "dm2gc.apk")   # never dm2gc-debug.apk
     if not os.path.isfile(apk):
         raise SystemExit("build the phone app first: sh android/build.sh arm64-v8a")
     names = list(FILES)
