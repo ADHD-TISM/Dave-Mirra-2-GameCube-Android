@@ -42,6 +42,10 @@ def main(out, pyzip):
     apk = os.path.join(PROJECT, "build", "android", "dm2gc.apk")   # never dm2gc-debug.apk
     if not os.path.isfile(apk):
         raise SystemExit("build the phone app first: sh android/build.sh arm64-v8a")
+    # every build.sh run rewrites libdm2gc.so before signing: a newer one means a later (DEBUG=1) build left dm2gc.apk old
+    so = os.path.join(PROJECT, "build", "android", "arm64-v8a", "libdm2gc.so")
+    if os.path.isfile(so) and os.path.getmtime(so) > os.path.getmtime(apk):
+        raise SystemExit("dm2gc.apk is older than the last Android build: run sh android/build.sh arm64-v8a, then this again")
     names = list(FILES)
     for d, exts in DIRS.items():
         names += ["%s/%s" % (d, n) for n in sorted(os.listdir(os.path.join(PROJECT, d))) if n.endswith(exts)]
