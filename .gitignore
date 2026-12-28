@@ -1,0 +1,30 @@
+# Anything made from a disc, and test output: never in git
+disc/
+gen/
+build/
+memcard/
+shots/
+userdata/
+tests/ref/
+tests/new/
+tests/new2/
+tests/shots/
+tests/*.raw
+tests/*.log
+*.ppm
+*.png
+*.iso
+*.gcm
+*.dol
+*.raw
+*.so
+*.apk
+*.zip
+# keys and Python caches
+*.jks
+*.keystore
+*.pass
+__pycache__/
+*.pyc
+# private working notes (local paths, devices): the public summary is README.md
+NOTES.md

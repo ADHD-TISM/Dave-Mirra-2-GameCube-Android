@@ -1,0 +1,16 @@
+package dm2gc.app;
+
+final class Native {
+    static { System.loadLibrary("dm2gc"); }
+    /** Runs the game (args as on the PC); the process ends with it. */
+    static native int run(String log, String[] args);
+    /** A new surface, or null: the surface is going (returns once the game has let it go). */
+    static native void surface(android.view.Surface s);
+    /** The app goes to the background (true) or is back (false). */
+    static native void pause(boolean on);
+    /** Pad 1: GameCube buttons (Pad.B_*), sticks 0-255 centred on 128, triggers 0-255. */
+    static native void pad(int buttons, int sx, int sy, int cx, int cy, int l, int r);
+    /** Ends the game's process at once. */
+    static native void quit();
+    private Native() {}
+}

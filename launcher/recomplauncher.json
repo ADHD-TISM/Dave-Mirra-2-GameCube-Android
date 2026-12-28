@@ -1,0 +1,92 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Dave Mirra Freestyle BMX 2 (GameCube)",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your Dave Mirra Freestyle BMX 2 GameCube disc image (USA, GBXE51): a full .iso dump.",
+      "formats": [{ "type": "file", "extensions": ["iso"] }],
+      "check": { "ids": ["GBXE51"] },
+      "dumps": [{ "name": "USA", "size": 1459978240 }]
+    }
+  ],
+  "saves": ["{data}/MemoryCardA.raw"],
+  "start": {
+    "program": ["python/Dave Mirra 2 GC.exe", "Dave Mirra 2 GC"],
+    "args": ["-I", "{install}/launcher/dm2gclauncher.py", "run", "--root", "{data}", "--disc", "{input:game}", "--"]
+  },
+  "prepare": {
+    "program": ["python/Dave Mirra 2 GC.exe", "Dave Mirra 2 GC"],
+    "args": ["-I", "{install}/launcher/dm2gclauncher.py", "prepare", "--root", "{data}", "--disc", "{input:game}"],
+    "label": "Translating the game's code from your disc and building it",
+    "done": ["{data}/game/prepared"],
+    "options": [
+      {
+        "id": "downloads",
+        "label": "Download the build tools",
+        "note": "From GitHub, kept in the game's data folder: the llvm-mingw C compiler and SDL3 for the window, sound and gamepads (about 200 MB).",
+        "required": true,
+        "args": ["--accept-downloads"]
+      },
+      {
+        "id": "android",
+        "label": "Also make the Android game file",
+        "note": "A 1.4 GB zip in the game's folder for the Android app. It holds your game: never share it. The first time, the Android NDK is downloaded from Google (about 730 MB); downloading it means you accept the Android Software Development Kit License Agreement (developer.android.com/studio/terms).",
+        "args": ["--android-pack"]
+      }
+    ]
+  },
+  "settings": [
+    {
+      "id": "volume",
+      "label": "Volume",
+      "in": "args",
+      "group": "Game",
+      "help": "The game's sound, from 0 to 10.",
+      "slider": { "min": 0, "max": 10, "step": 1, "format": "%.0f" },
+      "args": ["--volume", "{value}"]
+    },
+    {
+      "id": "scale",
+      "label": "Internal resolution",
+      "in": "args",
+      "group": "Picture",
+      "help": "How sharp the 3D is drawn. 1x is the GameCube's own (640x448). Higher is sharper and needs a faster graphics card.",
+      "choices": [
+        { "label": "2x (default)", "args": [] },
+        { "label": "1x (original)", "args": ["--scale", "1"] },
+        { "label": "3x", "args": ["--scale", "3"] },
+        { "label": "4x", "args": ["--scale", "4"] }
+      ]
+    },
+    {
+      "id": "transform",
+      "label": "3D transform and lighting",
+      "in": "args",
+      "group": "Picture",
+      "advanced": true,
+      "help": "Graphics card: the default, lighter on the processor. Processor: the older path, for comparing a picture problem.",
+      "choices": [
+        { "label": "Graphics card", "args": [] },
+        { "label": "Processor", "args": ["--cpu-tl"] }
+      ]
+    }
+  ],
+  "folders": {
+    "saves": [{ "path": "{data}" }],
+    "logs": [{ "path": "{data}" }]
+  },
+  "actions": [
+    { "id": "saves", "label": "Saves and log", "help": "The memory card and last-run.log.", "open": "saves" }
+  ],
+  "exit_codes": {
+    "0": "ok",
+    "1": "Something stopped with an error. When setting up, the reason is in the setup log; when playing, at the end of last-run.log, under Saves and log.",
+    "3": "Your disc image is missing, or it is not the USA GameCube release (GBXE51). Pick your copy again on the game's page.",
+    "4": "The game is not built for this disc yet. Set it up again on the game's page."
+  },
+  "system": {
+    "windows": { "version": "10", "graphics": { "opengl": "3.3" } }
+  }
+}
