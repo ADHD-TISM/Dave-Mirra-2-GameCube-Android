@@ -1,5 +1,5 @@
 #!/bin/sh
-# Android test build: sh android/build.sh [arm64-v8a] [x86_64]
+# Android build: sh android/build.sh [arm64-v8a] [x86_64]   (DEBUG=1 sh android/build.sh ... for a debuggable test build)
 #   build/android/<abi>/libdm2gc.so  the app's native part (runtime, no game code)
 #   build/android/<abi>/libgame.so   the game code: made from the player's own disc, never published
 #   build/android/dm2gc-test.apk     the app (no game code inside), signed with the release key if present
@@ -32,7 +32,13 @@ RT=$(python -I -c "import sys; sys.path.insert(0, 'launcher'); import dm2gclaunc
 printf 'package dm2gc.app;\nfinal class BuildInfo { static final String RUNTIME = "%s"; private BuildInfo() {} }\n' "$RT" > $A/gen/BuildInfo.java
 "$JH/bin/javac" -encoding UTF-8 -nowarn -source 11 -target 11 -classpath "$JAR" -d $A/classes android/app/src/dm2gc/app/*.java $A/gen/BuildInfo.java
 "$BT/d8.bat" --min-api 26 --lib "$JAR" --output $A $(find $A/classes -name '*.class')
-"$BT/aapt2" link -o $A/a.apk --manifest android/app/AndroidManifest.xml -I "$JAR"
+# players get a non-debuggable app; DEBUG=1 keeps it debuggable (adb test files, phone_run.sh, run-as)
+MAN=android/app/AndroidManifest.xml
+if [ -z "$DEBUG" ]; then
+  sed 's/ android:debuggable="true"//' $MAN > $A/AndroidManifest.xml; MAN=$A/AndroidManifest.xml
+  grep -q debuggable $MAN && { echo "the manifest's debuggable flag was not removed"; exit 1; }
+fi
+"$BT/aapt2" link -o $A/a.apk --manifest $MAN -I "$JAR"
 for abi in $ABIS; do mkdir -p $A/lib/$abi; cp build/android/$abi/libdm2gc.so $A/lib/$abi/; done
 ( cd $A && python -I -c "
 import zipfile, os

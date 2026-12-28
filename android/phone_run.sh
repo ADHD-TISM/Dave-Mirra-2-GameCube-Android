@@ -1,5 +1,6 @@
 #!/bin/sh
 # Scripted ride on a connected phone: sh android/phone_run.sh NAME SECONDS [extra args...]
+# Needs the debuggable test app: DEBUG=1 sh android/build.sh
 # Uses a throwaway card (files/test.raw); log -> build/phone_NAME.txt, screen -> build/phone_NAME.png
 cd "$(dirname "$0")/.."; export MSYS_NO_PATHCONV=1
 name=$1; secs=$2; shift 2
