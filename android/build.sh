@@ -17,7 +17,8 @@ for abi in $ABIS; do
   SRC="android/jni.c android/video_android.c android/audio_android.c android/perf_android.c"
   for f in runtime/*.c; do case $f in runtime/video.c|runtime/audio.c) ;; *) SRC="$SRC $f";; esac; done
   echo $SRC | tr ' ' '\n' | xargs -P 16 -I{} sh -c '"$0" --target='$T' '"$CF"' -c {} -o '$O'/robj/$(basename {} .c).o || exit 255' "$CC"
-  "$CC" --target=$T -shared -Wl,-soname,libdm2gc.so -Wl,-z,max-page-size=16384 -o $O/libdm2gc.so $O/robj/*.o -landroid -lEGL -lGLESv3 -laaudio -llog -lm
+  # -Bsymbolic: the runtime's calls to its own functions are direct, not through the PLT
+  "$CC" --target=$T -shared -Wl,-soname,libdm2gc.so -Wl,-Bsymbolic -Wl,-z,max-page-size=16384 -o $O/libdm2gc.so $O/robj/*.o -landroid -lEGL -lGLESv3 -laaudio -llog -lm
   ls gen/ppc_*.c gen/functable.c | xargs -P 16 -I{} sh -c '
     o='$O'/gobj/$(basename {} .c).o
     if [ ! -f "$o" ] || [ {} -nt "$o" ] || [ runtime/ppc.h -nt "$o" ]; then "$0" --target='$T' '"$CF"' -c {} -o "$o" || exit 255; fi' "$CC"

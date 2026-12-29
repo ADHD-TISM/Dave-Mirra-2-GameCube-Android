@@ -472,7 +472,7 @@ def android_pack(P, disc):
         os.remove(c)
     compile_many([([cc] + t + cf + ["-c", c], os.path.join(robj, os.path.basename(c)[:-2] + ".o")) for c in rsrc])
     rso = os.path.join(out, "libdm2gc.so")
-    run_cmd([cc] + t + ["-shared", "-Wl,-soname,libdm2gc.so", "-Wl,-z,max-page-size=16384", "-o", rso] +
+    run_cmd([cc] + t + ["-shared", "-Wl,-soname,libdm2gc.so", "-Wl,-Bsymbolic", "-Wl,-z,max-page-size=16384", "-o", rso] +
             listdir(robj, ".o") + ["-landroid", "-lEGL", "-lGLESv3", "-laaudio", "-llog", "-lm"])
     gsrc = [c for c in listdir(P.gen, ".c") if os.path.basename(c).startswith("ppc_") or os.path.basename(c) == "functable.c"]
     tag = tool_tag(cc, *(t + cf))

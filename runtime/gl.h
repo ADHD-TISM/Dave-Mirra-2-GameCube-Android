@@ -45,7 +45,8 @@ enum {
     GL_LINK_STATUS = 0x8B82, GL_INFO_LOG_LENGTH = 0x8B84, GL_READ_FRAMEBUFFER = 0x8CA8, GL_DRAW_FRAMEBUFFER = 0x8CA9,
     GL_FRAMEBUFFER_COMPLETE = 0x8CD5, GL_COLOR_ATTACHMENT0 = 0x8CE0, GL_DEPTH_ATTACHMENT = 0x8D00, GL_FRAMEBUFFER = 0x8D40,
     GL_COLOR_BUFFER_BIT = 0x4000, GL_DEPTH_BUFFER_BIT = 0x0100,
-    GL_UNIFORM_BUFFER = 0x8A11, GL_MAX_UNIFORM_BLOCK_SIZE = 0x8A30,
+    GL_UNIFORM_BUFFER = 0x8A11, GL_MAX_UNIFORM_BLOCK_SIZE = 0x8A30, GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT = 0x8A34,
+    GL_VENDOR = 0x1F00, GL_RENDERER = 0x1F01, GL_MAP_WRITE_BIT = 0x0002, GL_MAP_INVALIDATE_RANGE_BIT = 0x0004, GL_MAP_UNSYNCHRONIZED_BIT = 0x0020,
 };
 #define GL_INVALID_INDEX 0xFFFFFFFFu
 
@@ -86,6 +87,10 @@ enum {
     X(void, glBufferData, (GLenum, GLsizeiptr, const void *, GLenum)) \
     X(void, glBufferSubData, (GLenum, GLintptr, GLsizeiptr, const void *)) \
     X(void, glBindBufferBase, (GLenum, GLuint, GLuint)) \
+    X(void, glBindBufferRange, (GLenum, GLuint, GLuint, GLintptr, GLsizeiptr)) \
+    X(void *, glMapBufferRange, (GLenum, GLintptr, GLsizeiptr, GLbitfield)) \
+    X(GLboolean, glUnmapBuffer, (GLenum)) \
+    X(const GLubyte *, glGetString, (GLenum)) \
     X(GLuint, glGetUniformBlockIndex, (GLuint, const GLchar *)) \
     X(void, glUniformBlockBinding, (GLuint, GLuint, GLuint)) \
     X(void, glGetIntegerv, (GLenum, GLint *)) \

@@ -22,23 +22,22 @@ extern PPCState P;
 typedef void (*ppcfn)(void);
 
 /* memory.c */
-extern uint8_t *MEM1;                       /* 24 MB main RAM */
+extern uint8_t MEM1[];                      /* 24 MB main RAM (an array: its address is not reloaded after every store) */
 uint32_t mmio_r32(uint32_t a); uint16_t mmio_r16(uint32_t a); uint8_t mmio_r8(uint32_t a);
 void mmio_w32(uint32_t a, uint32_t v); void mmio_w16(uint32_t a, uint16_t v); void mmio_w8(uint32_t a, uint8_t v);
 uint8_t *mem_slow(uint32_t a, int write);   /* NULL: MMIO */
 
-/* 0x80000000 and 0xC0000000 mirrors of MEM1 take the fast path. */
-static inline uint8_t *HP(uint32_t a, int write) {
-    if (((a >> 28) == 0x8 || (a >> 28) == 0xC) && (a & 0x0FFFFFFF) < 0x01800000)
-        return MEM1 + (a & 0x01FFFFFF);
-    return mem_slow(a, write);
-}
-static inline uint32_t R32(uint32_t a) { uint8_t *p = HP(a, 0); uint32_t v; if (!p) return mmio_r32(a); memcpy(&v, p, 4); return __builtin_bswap32(v); }
-static inline uint32_t R16(uint32_t a) { uint8_t *p = HP(a, 0); uint16_t v; if (!p) return mmio_r16(a); memcpy(&v, p, 2); return __builtin_bswap16(v); }
-static inline uint32_t R8(uint32_t a)  { uint8_t *p = HP(a, 0); if (!p) return mmio_r8(a); return *p; }
-static inline void W32(uint32_t a, uint32_t v) { uint8_t *p = HP(a, 1); if (!p) { mmio_w32(a, v); return; } v = __builtin_bswap32(v); memcpy(p, &v, 4); }
-static inline void W16(uint32_t a, uint32_t v) { uint8_t *p = HP(a, 1); if (!p) { mmio_w16(a, (uint16_t)v); return; } uint16_t h = __builtin_bswap16((uint16_t)v); memcpy(p, &h, 2); }
-static inline void W8(uint32_t a, uint32_t v)  { uint8_t *p = HP(a, 1); if (!p) { mmio_w8(a, (uint8_t)v); return; } *p = (uint8_t)v; }
+/* 0x80000000 and 0xC0000000 mirrors of MEM1 take the fast path: clearing bit 30 folds 0xC into 0x8,
+   and the offset is below 24 MB only for those two. Anything else goes to mem_slow. */
+static inline uint32_t MOFF(uint32_t a) { return (a & 0xBFFFFFFFu) - 0x80000000u; }
+#define MFAST(o) __builtin_expect((o) < 0x01800000u, 1)
+static inline uint8_t *HP(uint32_t a, int write) { uint32_t o = MOFF(a); return MFAST(o) ? MEM1 + o : mem_slow(a, write); }
+static inline uint32_t R32(uint32_t a) { uint32_t o = MOFF(a), v; uint8_t *p = MEM1 + o; if (!MFAST(o) && !(p = mem_slow(a, 0))) return mmio_r32(a); memcpy(&v, p, 4); return __builtin_bswap32(v); }
+static inline uint32_t R16(uint32_t a) { uint32_t o = MOFF(a); uint16_t v; uint8_t *p = MEM1 + o; if (!MFAST(o) && !(p = mem_slow(a, 0))) return mmio_r16(a); memcpy(&v, p, 2); return __builtin_bswap16(v); }
+static inline uint32_t R8(uint32_t a)  { uint32_t o = MOFF(a); uint8_t *p = MEM1 + o; if (!MFAST(o) && !(p = mem_slow(a, 0))) return mmio_r8(a); return *p; }
+static inline void W32(uint32_t a, uint32_t v) { uint32_t o = MOFF(a); uint8_t *p = MEM1 + o; if (!MFAST(o) && !(p = mem_slow(a, 1))) { mmio_w32(a, v); return; } v = __builtin_bswap32(v); memcpy(p, &v, 4); }
+static inline void W16(uint32_t a, uint32_t v) { uint32_t o = MOFF(a); uint8_t *p = MEM1 + o; if (!MFAST(o) && !(p = mem_slow(a, 1))) { mmio_w16(a, (uint16_t)v); return; } uint16_t h = __builtin_bswap16((uint16_t)v); memcpy(p, &h, 2); }
+static inline void W8(uint32_t a, uint32_t v)  { uint32_t o = MOFF(a); uint8_t *p = MEM1 + o; if (!MFAST(o) && !(p = mem_slow(a, 1))) { mmio_w8(a, (uint8_t)v); return; } *p = (uint8_t)v; }
 static inline double RF32(uint32_t a) { uint32_t u = R32(a); float f; memcpy(&f, &u, 4); return f; }
 static inline double RF64(uint32_t a) { uint64_t u = ((uint64_t)R32(a) << 32) | R32(a + 4); double d; memcpy(&d, &u, 8); return d; }
 static inline void WF32(uint32_t a, double d) { float f = (float)d; uint32_t u; memcpy(&u, &f, 4); W32(a, u); }
@@ -63,13 +62,23 @@ uint32_t cr_get(void); void cr_put(uint32_t v, uint32_t mask);
 uint32_t xer_get(void); void xer_put(uint32_t v);
 uint32_t spr_read(int n); void spr_write(int n, uint32_t v);
 uint32_t tb_lower(void); uint32_t tb_upper(void);
-void psq_load(int fr, uint32_t a, int w, int i);
-void psq_store(int fr, uint32_t a, int w, int i);
+void psq_load_q(int fr, uint32_t a, int w, int i);
+void psq_store_q(int fr, uint32_t a, int w, int i);
 void dcbz(uint32_t a); void dcbz_l(uint32_t a);
 void call_indirect(uint32_t a);
 void ppc_rfi(void); void ppc_sc(void); void ppc_trap(uint32_t pc);
 void ppc_irq_check(uint32_t pc);
 void ppc_bad_branch(uint32_t from, uint32_t to);
+/* Paired-single quantized load/store. GQR types 0-3 are plain floats (done here, inline); 4-7 are
+   8/16-bit integers with a scale (cpu.c). Load type is GQR bits 16-18, store type bits 0-2. */
+static inline void psq_load(int fr, uint32_t a, int w, int i) {
+    if (__builtin_expect(P.gqr[i] & 0x40000u, 0)) { psq_load_q(fr, a, w, i); return; }
+    P.ps0[fr] = RF32(a); P.ps1[fr] = w ? 1.0 : RF32(a + 4);
+}
+static inline void psq_store(int fr, uint32_t a, int w, int i) {
+    if (__builtin_expect(P.gqr[i] & 4u, 0)) { psq_store_q(fr, a, w, i); return; }
+    WF32(a, P.ps0[fr]); if (!w) WF32(a + 4, P.ps1[fr]);
+}
 #define IRQ_CHECK(pc) do { if (__builtin_expect(P.irq, 0)) ppc_irq_check(pc); } while (0)
 
 #ifdef PPC_TRACE

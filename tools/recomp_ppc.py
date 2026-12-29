@@ -20,7 +20,10 @@ REPLACE = {0x800fc6a8: "hle_OSLoadContext", 0x800fcb10: "hle_OSSwitchFPUContext"
            0x8010548c: "hle_AI_SRC_INIT"}
 # NATIVE: C helper tried first (returns 1 when it did the job); else the original, kept as f_X_orig.
 NATIVE = {0x800e115c: "native_div2u", 0x800e1248: "native_div2i"}
-IDLE_LOOP = 0x801021cc                         # SelectThread with nothing runnable: look for interrupts every turn
+# Loops that only wait: look for interrupts every turn (and sleep a moment on Android, thread.c).
+# 801021cc: SelectThread with nothing runnable. 800c8350: the movie player polling OSGetTime until the
+# next frame is due (menus and movies spun a core at 100%).
+IDLE_LOOPS = {0x801021cc, 0x800c8350}
 PRE = {0x800fc7ac: "hle_pre_OSInitContext"}   # HLE call, then the original body
 SAVE_CTX = 0x800fc628                          # OSSaveContext: call sites become resume points
 
@@ -424,7 +427,7 @@ def emit_ins(x, img, fstart, body, starts, tables, labels):
                 L.append(f"P.lr = 0x{nxt:08x}u; f_{x.target:08x}();")
         else:
             if x.target < x.addr and x.target in body:
-                L.append(("P.irq = 1; " if x.target == IDLE_LOOP else "") + f"IRQ_CHECK(0x{x.target:08x}u);")
+                L.append(("P.irq = 1; " if x.target in IDLE_LOOPS else "") + f"IRQ_CHECK(0x{x.target:08x}u);")
             L += goto_or_call(x.target)
     elif o in ("bc", "bclr", "bcctr"):
         conds = []
@@ -443,7 +446,7 @@ def emit_ins(x, img, fstart, body, starts, tables, labels):
                 act = [f"P.lr = 0x{nxt:08x}u; f_{x.target:08x}();"]
             else:
                 if x.target <= x.addr and x.target in body:
-                    act.append(("P.irq = 1; " if x.target == IDLE_LOOP else "") + f"IRQ_CHECK(0x{x.target:08x}u);")
+                    act.append(("P.irq = 1; " if x.target in IDLE_LOOPS else "") + f"IRQ_CHECK(0x{x.target:08x}u);")
                 act += goto_or_call(x.target)
             L.append(f"if ({cond}) {{ {' '.join(act)} }}")
         elif o == "bclr":
@@ -608,7 +611,10 @@ def main():
             os.remove(os.path.join(out, f))
     funcs = sorted(starts)
     decl = "".join(f"void f_{s:08x}(void);\n" for s in funcs)
-    open(os.path.join(out, "funcs.h"), "w").write('#pragma once\n#include "ppc.h"\n' + decl)
+    # hidden: calls between guest functions in libgame.so are direct (no PLT) and may be inlined; only
+    # functable.c's tables are looked up from outside
+    open(os.path.join(out, "funcs.h"), "w").write('#pragma once\n#include "ppc.h"\n#pragma GCC visibility push(hidden)\n'
+                                                  + decl + '#pragma GCC visibility pop\n')
     for n in range(0, len(funcs), per):
         with open(os.path.join(out, f"ppc_{n // per:03d}.c"), "w") as f:
             f.write('#include "funcs.h"\n\n')

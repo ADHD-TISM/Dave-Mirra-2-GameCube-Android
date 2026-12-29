@@ -5,7 +5,7 @@
 #include "rt.h"
 #include "hw.h"
 
-uint8_t *MEM1;
+uint8_t MEM1[0x02000000 + 256] __attribute__((aligned(64)));   /* slack: vertex/texture readers may run a few bytes past the mask */
 static uint8_t lcache[0x4000];
 uint8_t hwreg[0x10000];   /* shadow of 0xCC000000-0xCC00FFFF, big-endian */
 int log_mmio;
@@ -65,7 +65,10 @@ static void wr(uint32_t a, uint32_t v, int size) {
 static void wgp_write(const uint8_t *b, int size) {
     uint32_t base = hw_get(0x300C, 4) & 0x03FFFFE0, end = hw_get(0x3010, 4) & 0x03FFFFE0;
     uint32_t wp = hw_get(0x3014, 4), ptr = wp & 0x03FFFFFF & ~0x04000000u;
-    for (int k = 0; k < size; k++) {
+    if ((!end || ptr + size < end + 32) && ptr + size <= 0x01800000) {   /* no wrap, all in RAM: the loop below in one go */
+        if (size == 4) memcpy(MEM1 + ptr, b, 4); else memcpy(MEM1 + ptr, b, size);   /* 4: inline, no call */
+        ptr += size;
+    } else for (int k = 0; k < size; k++) {
         if (ptr < 0x01800000) MEM1[ptr] = b[k];
         ptr++;
         if (end && ptr >= end + 32) { ptr = base; wp ^= 0x04000000; }   /* end is the last 32-byte line */
@@ -88,6 +91,4 @@ void mmio_w16(uint32_t a, uint16_t v) { wr(a, v, 2); }
 void mmio_w8(uint32_t a, uint8_t v) { wr(a, v, 1); }
 
 void mem_init(void) {
-    MEM1 = calloc(1, 0x02000000 + 256);   /* slack: vertex/texture readers may run a few bytes past the mask */
-    if (!MEM1) fatal("out of memory");
 }
