@@ -2,7 +2,8 @@
 
    - Vertices are decoded from the stream (direct or indexed arrays) on the CPU. The XF work
      (position/normal matrices, projection, the two lighting channels, texgen) runs in the
-     vertex shader (VS_GPU); --cpu-tl keeps the older CPU path (decode_vertices) for comparison.
+     vertex shader (VS_GPU); decode_gpu reads the stream for it. --cpu-tl keeps the older CPU path
+     (decode_vertices) for comparison; --vtx-check runs both decoders and compares their output.
    - The EFB is an FBO at SCALE x 640x528 (RGBA8 + depth24), stored top row first: clip y is
      negated so FBO row 0 is the top line, and every texture here is top row first too.
    - TEV runs in generated fragment shaders, cached by a key of the TEV state.
@@ -301,7 +302,7 @@ static int decode_vertices(int fmt, int cnt, const uint8_t *p, int base) {
             tin[t][0] = rdc(qq, tfmt[t], SC(tfmt[t], tsh[t]));
             if (tcnt[t]) tin[t][1] = rdc(qq, tfmt[t], SC(tfmt[t], tsh[t]));
         }
-        if (gpu) {   /* raw attributes + slots; VS_GPU does the rest */
+        if (gpu) {   /* raw attributes + slots; VS_GPU does the rest. decode_gpu mirrors this: change both */
             GG *g = (GG *)dst;
             memcpy(g->pos, pos, 12); g->pos[3] = (float)m_get(pidx);
             memcpy(g->nrm, nrm, 12); g->nrm[3] = (float)rec;
@@ -397,6 +398,127 @@ static int decode_vertices(int fmt, int cnt, const uint8_t *p, int base) {
         memcpy(g->pos, o->pos, 16);
         for (int k = 0; k < 4; k++) { g->c0[k] = u8c(o->c0[k]); g->c1[k] = u8c(o->c1[k]); }
         memcpy(g->tc, o->tc, 12 * ntex);
+        dst += stride;
+    }
+    return (int)(s - p);
+}
+
+/* The GPU path of decode_vertices with the vertex format read once per draw instead of once per
+   vertex. Must write the same bytes: --vtx-check runs both and compares. */
+int gxr_vtx_check;
+static uint8_t lut4[16], lut5[32], lut6[64], lut8[256];   /* u8c(i / (2^n - 1)), as rdcolor + u8c give */
+static void luts(void) {
+    for (int i = 0; i < 256; i++) { lut8[i] = u8c(i / 255.f); if (i < 64) lut6[i] = u8c(i / 63.f); if (i < 32) lut5[i] = u8c(i / 31.f); if (i < 16) lut4[i] = u8c(i / 15.f); }
+}
+static inline int fsz(int f) { return f < 2 ? 1 : f < 4 ? 2 : 4; }
+static inline void rdn(const uint8_t *q, int f, int n, float sc, float *o) {   /* n components, as rdc */
+    switch (f) {
+    case 0: for (int k = 0; k < n; k++) o[k] = (float)q[k] * sc; break;
+    case 1: for (int k = 0; k < n; k++) o[k] = (float)(int8_t)q[k] * sc; break;
+    case 2: for (int k = 0; k < n; k++) o[k] = (float)be16(q + 2 * k) * sc; break;
+    case 3: for (int k = 0; k < n; k++) o[k] = (float)(int16_t)be16(q + 2 * k) * sc; break;
+    default: for (int k = 0; k < n; k++) { uint32_t u = be32(q + 4 * k); memcpy(&o[k], &u, 4); } break;
+    }
+}
+static inline void rdc8(const uint8_t *q, int f, uint8_t *c) {   /* rdcolor + u8c */
+    uint32_t v;
+    switch (f) {
+    case 0: v = be16(q); c[0] = lut5[v >> 11]; c[1] = lut6[(v >> 5) & 63]; c[2] = lut5[v & 31]; c[3] = 255; return;
+    case 1: case 2: c[0] = lut8[q[0]]; c[1] = lut8[q[1]]; c[2] = lut8[q[2]]; c[3] = 255; return;
+    case 3: v = be16(q); c[0] = lut4[v >> 12]; c[1] = lut4[(v >> 8) & 15]; c[2] = lut4[(v >> 4) & 15]; c[3] = lut4[v & 15]; return;
+    case 4: v = (uint32_t)q[0] << 16 | q[1] << 8 | q[2]; c[0] = lut6[v >> 18]; c[1] = lut6[(v >> 12) & 63]; c[2] = lut6[(v >> 6) & 63]; c[3] = lut6[v & 63]; return;
+    default: c[0] = lut8[q[0]]; c[1] = lut8[q[1]]; c[2] = lut8[q[2]]; c[3] = lut8[q[3]]; return;
+    }
+}
+typedef struct { int m, f, n; float sc; uint32_t base, st, len; } Att;   /* len: bytes in the stream when direct */
+static inline const uint8_t *fetch(const uint8_t **s, const Att *a) {   /* attr_src for one attribute */
+    const uint8_t *q = *s; uint32_t i;
+    if (a->m == 1) { *s += a->len; return q; }
+    if (a->m == 2) { i = q[0]; *s += 1; } else { i = be16(q); *s += 2; }
+    return ram(a->base + i * a->st);
+}
+static int decode_gpu(int fmt, int cnt, const uint8_t *p, int base) {
+    if (!lut8[255]) luts();
+    uint32_t lo = cp_reg[0x50], hi = cp_reg[0x60];
+    uint32_t a = cp_reg[0x70 + fmt], b = cp_reg[0x80 + fmt], c = cp_reg[0x90 + fmt];
+    uint32_t mia = cp_reg[0x30], mib = cp_reg[0x40];
+    int byteq = (a >> 30) & 1;
+    #define SCF(f, sh) (((f) >= 2 || byteq) && (f) != 4 ? 1.f / (float)(1u << (sh)) : 1.f)
+    #define ARR(at, k) ((at).base = cp_reg[0xA0 + (k)], (at).st = cp_reg[0xB0 + (k)] & 0xFF)
+    Att ap = {(lo >> 9) & 3, (a >> 1) & 7, 2 + (a & 1), 0, 0, 0, 0};
+    ap.sc = SCF(ap.f, (a >> 4) & 31); ap.len = (uint32_t)(ap.n * fsz(ap.f)); ARR(ap, 0);
+    int nbt = (a >> 9) & 1, nidx3 = (a >> 31) & 1;
+    Att an = {(lo >> 11) & 3, (a >> 10) & 7, 3, 0, 0, 0, 0};
+    an.sc = an.f == 1 ? 1 / 64.f : an.f == 3 ? 1 / 16384.f : an.f == 0 ? 1 / 128.f : an.f == 2 ? 1 / 32768.f : 1;
+    an.len = (uint32_t)((nbt ? 9 : 3) * fsz(an.f)); ARR(an, 1);
+    int n3 = an.m >= 2 && nbt && nidx3;
+    static const int csz[8] = {2, 3, 4, 2, 3, 4, 4, 4};
+    Att ac[2] = {{(lo >> 13) & 3, (a >> 14) & 7, 0, 0, 0, 0, 0}, {(lo >> 15) & 3, (a >> 18) & 7, 0, 0, 0, 0, 0}};
+    for (int k = 0; k < 2; k++) { ac[k].len = (uint32_t)csz[ac[k].f]; ARR(ac[k], 2 + k); }
+    int tcnt[8] = {(a >> 21) & 1, b & 1, (b >> 9) & 1, (b >> 18) & 1, (b >> 27) & 1, (c >> 5) & 1, (c >> 14) & 1, (c >> 23) & 1};
+    int tfmt[8] = {(a >> 22) & 7, (b >> 1) & 7, (b >> 10) & 7, (b >> 19) & 7, (b >> 28) & 7, (c >> 6) & 7, (c >> 15) & 7, (c >> 24) & 7};
+    int tsh[8] = {(a >> 25) & 31, (b >> 4) & 31, (b >> 13) & 31, (b >> 22) & 31, c & 31, (c >> 9) & 31, (c >> 18) & 31, (c >> 27) & 31};
+    Att at[8]; int nt = 0, tslot[8];   /* the texture coordinates present, in stream order */
+    for (int t = 0; t < 8; t++) {
+        int m = (hi >> (2 * t)) & 3;
+        if (!m) continue;
+        Att *x = &at[nt]; tslot[nt++] = t;
+        x->m = m; x->f = tfmt[t]; x->n = 1 + tcnt[t]; x->sc = SCF(tfmt[t], tsh[t]); x->len = (uint32_t)(x->n * fsz(x->f)); ARR(*x, 4 + t);
+    }
+    #undef SCF
+    #undef ARR
+
+    uint32_t ntex = xf_reg[0x3F] & 15;
+    int lit = ((xf_reg[0x0E] | xf_reg[0x0F] | xf_reg[0x10] | xf_reg[0x11]) & 2) != 0;
+    if (ntex > 8) ntex = 8;
+    int rec = rec_get((int)ntex, lit);
+    {
+        static int seen;
+        int c0f = ac[0].f, c1f = ac[1].f;
+        int f565 = (ac[0].m && (c0f == 0 || c0f == 3 || c0f == 4)) || (ac[1].m && (c1f == 0 || c1f == 3 || c1f == 4));
+        if (f565 && !seen) { seen = 1; logf_("gxr: vertex colours below 8 bits per channel (formats %d %d)\n", ac[0].m ? c0f : -1, ac[1].m ? c1f : -1); }
+    }
+    int tg_row[8], tg_abc[8], tg_mtx[8];
+    for (int t = 0; t < (int)ntex; t++) {
+        uint32_t gr = xf_reg[0x40 + t];
+        tg_row[t] = (gr >> 7) & 31; tg_abc[t] = (gr >> 2) & 1; tg_mtx[t] = ((gr >> 4) & 7) == 0;
+    }
+    size_t stride = GG_STRIDE(ntex), need = (size_t)(base + cnt) * stride;
+    if (need > verts_cap) { verts_cap = need * 2; verts = realloc(verts, verts_cap); if (!verts) fatal("oom"); }
+    uint8_t *dst = verts + (size_t)base * stride;
+    const uint8_t *s = p;
+    uint32_t tidx0[8] = {(mia >> 6) & 63, (mia >> 12) & 63, (mia >> 18) & 63, (mia >> 24) & 63,
+                         mib & 63, (mib >> 6) & 63, (mib >> 12) & 63, (mib >> 18) & 63};
+    for (int v = 0; v < cnt; v++) {
+        uint32_t pidx = mia & 63, tidx[8];
+        memcpy(tidx, tidx0, sizeof tidx);
+        if (lo & 1) pidx = *s++ & 63;
+        if (lo & 0x1FE) for (int t = 0; t < 8; t++) if (lo & (2u << t)) tidx[t] = *s++ & 63;
+        GG *g = (GG *)dst;
+        g->pos[0] = g->pos[1] = g->pos[2] = 0;
+        if (ap.m) rdn(fetch(&s, &ap), ap.f, ap.n, ap.sc, g->pos);
+        g->nrm[0] = 0; g->nrm[1] = 0; g->nrm[2] = 1;
+        if (an.m) {
+            const uint8_t *q = fetch(&s, &an);
+            if (n3) { fetch(&s, &an); fetch(&s, &an); }
+            rdn(q, an.f, 3, an.sc, g->nrm);
+        }
+        if (ac[0].m) rdc8(fetch(&s, &ac[0]), ac[0].f, g->c0); else memset(g->c0, 255, 4);
+        if (ac[1].m) rdc8(fetch(&s, &ac[1]), ac[1].f, g->c1); else memset(g->c1, 255, 4);
+        float tin[8][2] = {{0}};
+        for (int k = 0; k < nt; k++) rdn(fetch(&s, &at[k]), at[k].f, at[k].n, at[k].sc, tin[tslot[k]]);
+        g->pos[3] = (float)m_get(pidx);
+        g->nrm[3] = (float)rec;
+        for (int t = 0; t < (int)ntex; t++) {
+            int row = tg_row[t];
+            float *in = g->tc[t];
+            in[0] = in[1] = 0; in[2] = 1;
+            if (row == 0) { in[0] = g->pos[0]; in[1] = g->pos[1]; in[2] = g->pos[2]; }
+            else if (row == 1) { in[0] = g->nrm[0]; in[1] = g->nrm[1]; in[2] = g->nrm[2]; }
+            else if (row >= 5 && row <= 12) { in[0] = tin[row - 5][0]; in[1] = tin[row - 5][1]; }
+            if (!tg_abc[t]) in[2] = 1;
+            in[3] = tg_mtx[t] ? (float)m_get(tidx[t]) : 0;
+        }
         dst += stride;
     }
     return (int)(s - p);
@@ -1028,7 +1150,24 @@ void gxr_draw(int op, int cnt, const uint8_t *p) {
     }
     uint64_t t0 = TNOW();
     int base = bn_v;
-    decode_vertices(op & 7, cnt, p, base);
+    if (!gxr_cpu_tl && !gxr_vtx_check) decode_gpu(op & 7, cnt, p, base);
+    else {
+        int n0 = decode_vertices(op & 7, cnt, p, base);
+        if (!gxr_cpu_tl) {   /* --vtx-check: decode_gpu must write the same bytes */
+            static uint8_t *ref; static size_t ref_cap; static uint64_t nd, nbad;
+            size_t st = GG_STRIDE(ntex), len = st * (size_t)cnt;
+            if (len > ref_cap) { ref_cap = len * 2; ref = realloc(ref, ref_cap); if (!ref) fatal("oom"); }
+            memcpy(ref, verts + st * (size_t)base, len);
+            memset(verts + st * (size_t)base, 0xA5, len);   /* a byte decode_gpu skips shows up */
+            int cn = cst_n, n1 = decode_gpu(op & 7, cnt, p, base);   /* slots are cached now: no new ones */
+            nd++;
+            if (n1 != n0 || cst_n != cn || memcmp(ref, verts + st * (size_t)base, len)) {
+                if (nbad++ < 8) logf_("vtx-check: MISMATCH draw %llu fmt %d cnt %d bytes %d/%d vcd %08x %08x vat %08x %08x %08x\n",
+                                      (unsigned long long)nd, op & 7, cnt, n0, n1, cp_reg[0x50], cp_reg[0x60], cp_reg[0x70 + (op & 7)], cp_reg[0x80 + (op & 7)], cp_reg[0x90 + (op & 7)]);
+            }
+            if ((nd & 0xFFFF) == 0) logf_("vtx-check: %llu draws, %llu mismatches\n", (unsigned long long)nd, (unsigned long long)nbad);
+        }
+    }
     t_decode += TNOW() - t0;
     if (bn_i + cnt * 3 + 6 > idx_cap) { idx_cap = (bn_i + cnt * 3 + 6) * 2; idx = realloc(idx, (size_t)idx_cap * sizeof *idx); if (!idx) fatal("oom"); }
     uint16_t *o = idx + bn_i; uint32_t b = (uint32_t)base;

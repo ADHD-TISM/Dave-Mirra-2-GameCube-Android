@@ -256,6 +256,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--debug-colors")) { extern int debug_colors, gxr_cpu_tl; debug_colors = gxr_cpu_tl = 1; }
         else if (!strcmp(argv[i], "--scale") && i + 1 < argc) { extern int gxr_scale; int s = atoi(argv[++i]); gxr_scale = s < 1 ? 1 : s > 4 ? 4 : s; }
         else if (!strcmp(argv[i], "--cpu-tl")) { extern int gxr_cpu_tl; gxr_cpu_tl = 1; }
+        else if (!strcmp(argv[i], "--vtx-check")) { extern int gxr_vtx_check; gxr_vtx_check = 1; }
         else if (!strcmp(argv[i], "--tl-compare") && i + 1 < argc) { extern int tlc_every; tlc_every = atoi(argv[++i]); }
         else if (!strcmp(argv[i], "--gx-sync")) gx_sync = 1;
         else if (!strcmp(argv[i], "--dump-shaders") && i + 1 < argc) { extern const char *shader_dump_dir; shader_dump_dir = argv[++i]; }
