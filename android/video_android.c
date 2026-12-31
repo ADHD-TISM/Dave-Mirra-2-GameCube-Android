@@ -1,6 +1,7 @@
 /* Android video: OpenGL ES 3.0 through EGL on the app's surface (what video.c does with SDL on PC).
    The app hands over the surface (android_surface); while there is none (app in the
-   background) presenting waits, which holds the game where it is. The graphics thread (gx.c) makes the
+   background) presenting waits, which holds the game where it is, unless the app lets it run on
+   to finish a memory card save (android_headless). The graphics thread (gx.c) makes the
    context current at its first draw and keeps it. */
 #include <EGL/egl.h>
 #include <android/native_window.h>
@@ -20,6 +21,22 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
 static ANativeWindow *window, *pending;   /* pending: a new surface from the app, taken at the next present */
 static volatile int surface_gone;
+/* headless: the app lets the game run on with no surface (a memory card save being finished in the
+   background), drawing into a 1x1 pbuffer and showing nothing */
+static int headless, headless_frames;
+static EGLSurface pbuf = EGL_NO_SURFACE;
+
+/* Returns whether the game can run on (no pbuffer, or video not started yet: it stays held). */
+int android_headless(int on) {
+    pthread_mutex_lock(&lock);
+    on = on && pbuf != EGL_NO_SURFACE;
+    if (on && !headless) logf_("video: no screen mid-save: the game runs on to finish it\n");
+    if (!on && headless) logf_("video: held again after %d frames with no screen\n", __atomic_exchange_n(&headless_frames, 0, __ATOMIC_RELAXED));
+    headless = on;
+    pthread_cond_broadcast(&cond);
+    pthread_mutex_unlock(&lock);
+    return on;
+}
 
 static void sleep_ms(int ms) { struct timespec t = {0, ms * 1000000L}; nanosleep(&t, NULL); }
 
@@ -41,13 +58,22 @@ int video_init(void) {
     pthread_mutex_unlock(&lock);
     dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     if (!eglInitialize(dpy, NULL, NULL)) { logf_("video: eglInitialize failed\n"); return 0; }
-    const EGLint ca[] = {EGL_RENDERABLE_TYPE, 0x40 /* EGL_OPENGL_ES3_BIT */, EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
-                         EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_NONE};
-    EGLint n = 0;
-    if (!eglChooseConfig(dpy, ca, &cfg, 1, &n) || n < 1) { logf_("video: no ES 3 config\n"); return 0; }
+    EGLint ca[] = {EGL_RENDERABLE_TYPE, 0x40 /* EGL_OPENGL_ES3_BIT */, EGL_SURFACE_TYPE, EGL_WINDOW_BIT | EGL_PBUFFER_BIT,
+                   EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_NONE};
+    EGLint n = 0, pb = 1;
+    if (!eglChooseConfig(dpy, ca, &cfg, 1, &n) || n < 1) {   /* no pbuffer: the game is always held in the background */
+        ca[3] = EGL_WINDOW_BIT; pb = 0;
+        if (!eglChooseConfig(dpy, ca, &cfg, 1, &n) || n < 1) { logf_("video: no ES 3 config\n"); return 0; }
+    }
     const EGLint xa[] = {0x3098 /* EGL_CONTEXT_CLIENT_VERSION */, 3, EGL_NONE};
     ctx = eglCreateContext(dpy, cfg, EGL_NO_CONTEXT, xa);
     if (ctx == EGL_NO_CONTEXT) { logf_("video: no ES 3 context (%x)\n", eglGetError()); return 0; }
+    if (pb) {
+        const EGLint pa[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
+        EGLSurface p = eglCreatePbufferSurface(dpy, cfg, pa);
+        pthread_mutex_lock(&lock); pbuf = p; pthread_mutex_unlock(&lock);   /* the UI thread reads it */
+        if (p == EGL_NO_SURFACE) logf_("video: no pbuffer (%x): the game is held in the background\n", eglGetError());
+    }
     video_on = 1;
     return 1;
 }
@@ -61,7 +87,16 @@ static void surface_check(void) {
         ANativeWindow_release(window); window = NULL;
         pthread_cond_broadcast(&cond);
     }
-    while (surface_gone && !pending) pthread_cond_wait(&cond, &lock);
+    while (surface_gone && !pending) {
+        if (headless && pbuf != EGL_NO_SURFACE) {   /* run on, drawing into the pbuffer */
+            if (surf != pbuf) {
+                if (!eglMakeCurrent(dpy, pbuf, pbuf, ctx)) logf_("video: eglMakeCurrent on the pbuffer failed (%x)\n", eglGetError());
+                surf = pbuf; owner = pthread_self(); have_owner = 1;
+            }
+            break;
+        }
+        pthread_cond_wait(&cond, &lock);
+    }
     if (pending) {
         window = pending; pending = NULL;
         surf = eglCreateWindowSurface(dpy, cfg, window, NULL);
@@ -85,6 +120,7 @@ void video_bind(void) {
 void video_present(GLuint tex, int w, int h) {
     static GLuint fbo;
     video_bind();
+    if (!window) { __atomic_fetch_add(&headless_frames, 1, __ATOMIC_RELAXED); sleep_ms(16); return; }   /* running on with no screen: about 60 frames a second, nothing shown */
     if (!fbo) glGenFramebuffers(1, &fbo);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
     glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
@@ -105,5 +141,4 @@ void video_present(GLuint tex, int w, int h) {
     { extern uint64_t perf_swap_ns; void android_frame(void); void prof_tick(uint64_t frame); prof_tick(gxr_frames);
       uint64_t t = host_ticks_ns(); eglSwapBuffers(dpy, surf); perf_swap_ns += host_ticks_ns() - t; android_frame(); }
     if (surface_gone) surface_check();   /* app went to the background: wait here */
-    (void)sleep_ms;
 }

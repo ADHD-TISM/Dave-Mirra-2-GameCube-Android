@@ -198,7 +198,8 @@ public class GameActivity extends Activity implements TouchPad.Sink {
     // (no sound, no input) under a notice until the card has been quiet for 2 s, then the app closes.
     private static int writes;
     private static long writeAt = -100000, runSince = -1;   // when the count last rose; since when the game runs on to finish (-1: held)
-    private static boolean quitting;
+    private static boolean quitting, headlessOn;   // headlessOn: running on in the background to finish a save
+    private static long headlessSince;
     private static final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
     private static void noteWrites() {
         int w = Native.cardWrites();
@@ -211,6 +212,11 @@ public class GameActivity extends Activity implements TouchPad.Sink {
         // quiet time counts only while the game runs (held in the background it cannot write);
         // shortcut: 30 s cap of running in case the game keeps writing, e.g. a save the player never finished
         if (quitting && a != null && runSince >= 0 && (now - Math.max(writeAt, runSince) > 2000 || now - runSince > 30000)) { a.endGame(); return; }
+        // in the background, the save is done: hold the game again (same quiet time and cap)
+        if (headlessOn && !quitting && (now - Math.max(writeAt, headlessSince) > 2000 || now - headlessSince > 30000)) {
+            Native.headless(false); headlessOn = false;
+            if (menuOpen || !playing) menuSince = Math.max(menuSince, writeAt + 3001);   // held again with the save done
+        }
         main.postDelayed(this, 200);
     } };
 
@@ -527,6 +533,7 @@ public class GameActivity extends Activity implements TouchPad.Sink {
         if (menuOpen || quitting) showMenu(110);   // a screen made again while the menu was up
         v.getHolder().addCallback(new SurfaceHolder.Callback() {
             @Override public void surfaceCreated(SurfaceHolder sh) {
+                if (headlessOn) { Native.headless(false); headlessOn = false; }   // back on screen (or held, under the menu)
                 if (started && menuOpen && !quitting) return;   // the game stays held until the menu closes
                 Native.surface(sh.getSurface());
                 if (!quitting) Native.pause(false);   // finishing a save before quitting: no sound
@@ -553,9 +560,23 @@ public class GameActivity extends Activity implements TouchPad.Sink {
                 new Thread(() -> Native.run(log, args), "dm2gc").start();
             }
             @Override public void surfaceDestroyed(SurfaceHolder sh) {
+                noteWrites();
+                long now = android.os.SystemClock.uptimeMillis();
+                // a save under way (or a quit finishing one): the game runs on with no screen until the card is
+                // quiet, so a save is not left half done while the app waits in the background. Swiping the app
+                // away during those few seconds still ends it (shortcut: no foreground service keeps it alive).
+                // Held by the menu or the start screen, "under way" is judged from when it was held.
+                long ref = started && (menuOpen || !playing) ? menuSince : now;
+                if ((quitting || ref - writeAt < 3000) && Native.headless(true)) {
+                    headlessOn = true; headlessSince = now;
+                    // no input while it runs on unseen: let go of everything, as opening the menu does
+                    keys = 0; sx = sy = cx = cy = lt = rt = hatX = hatY = 0; startSince = startUntil = 0;
+                    if (touch != null) touch.release();
+                    Native.pad(0, 128, 128, 128, 128, 0, 0);
+                }
                 Native.pause(true);
                 Native.surface(null);   // returns once the game has let it go
-                runSince = -1;          // held: a save being finished waits for the player to come back
+                if (!headlessOn) runSince = -1;   // held: a save being finished waits for the player to come back
             }
             @Override public void surfaceChanged(SurfaceHolder sh, int f, int w, int h) {}
         });

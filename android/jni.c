@@ -62,6 +62,13 @@ JNIEXPORT void JNICALL Java_dm2gc_app_Native_pause(JNIEnv *e, jclass c, jboolean
     android_audio_pause(on);
 }
 
+/* Lets the game run on with no surface (on) or holds it at its next frame (off) while the app is in the background. */
+JNIEXPORT jboolean JNICALL Java_dm2gc_app_Native_headless(JNIEnv *e, jclass c, jboolean on) {
+    (void)e; (void)c;
+    int android_headless(int on);
+    return (jboolean)android_headless(on);
+}
+
 /* How many memory card writes the game has made: a save is many writes over several frames. */
 JNIEXPORT jint JNICALL Java_dm2gc_app_Native_cardWrites(JNIEnv *e, jclass c) {
     (void)e; (void)c;

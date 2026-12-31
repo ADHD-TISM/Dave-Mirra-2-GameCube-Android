@@ -12,6 +12,9 @@ final class Native {
     static native void volume(int v);
     /** Memory card writes so far (it rises while the game saves). */
     static native int cardWrites();
+    /** With no surface, run the game on (true: a save is being finished) or hold it (false, the default).
+     *  Returns whether it runs on (false when the phone's graphics offer no off-screen surface). */
+    static native boolean headless(boolean on);
     /** Pad 1: GameCube buttons (Pad.B_*), sticks 0-255 centred on 128, triggers 0-255. */
     static native void pad(int buttons, int sx, int sy, int cx, int cy, int l, int r);
     /** Ends the game's process at once. */
