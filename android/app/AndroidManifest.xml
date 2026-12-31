@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The GameCube Dave Mirra 2 port. The package name and the release key are final: changing either makes players uninstall (losing saves) to update. -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dm2gc.app" android:versionCode="2" android:versionName="0.1.0">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dm2gc.app" android:versionCode="3" android:versionName="0.2.0">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
     <uses-feature android:glEsVersion="0x00030000" android:required="true" />
     <uses-feature android:name="android.hardware.gamepad" android:required="false" />
