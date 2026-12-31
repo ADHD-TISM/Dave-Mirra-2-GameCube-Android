@@ -44,6 +44,8 @@ public class GameActivity extends Activity implements TouchPad.Sink {
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         self = this;
+        appContext = getApplicationContext();
+        SaveService.swiped = false;   // on screen again
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (Build.VERSION.SDK_INT >= 28)
             getWindow().getAttributes().layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
@@ -201,14 +203,22 @@ public class GameActivity extends Activity implements TouchPad.Sink {
     private static boolean quitting, headlessOn;   // headlessOn: running on in the background to finish a save
     private static long headlessSince;
     private static final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
-    private static void noteWrites() {
+    private static android.content.Context appContext;   // for SaveService, which outlives a screen
+    private static boolean noteWrites() {
         int w = Native.cardWrites();
-        if (w != writes) { writes = w; writeAt = android.os.SystemClock.uptimeMillis(); }
+        if (w == writes) return false;
+        writes = w; writeAt = android.os.SystemClock.uptimeMillis();
+        return true;
     }
     private static final Runnable watch = new Runnable() { @Override public void run() {
-        noteWrites();
+        boolean rose = noteWrites();
         long now = android.os.SystemClock.uptimeMillis();
         GameActivity a = self;
+        // the game is saving: a foreground service keeps the app alive if it is swiped away; it can only be
+        // started while the app is on screen, which is where saves begin. Stopped once the card is quiet.
+        if (rose && playing && !headlessOn) SaveService.start(appContext);
+        else if (now - writeAt > 2000 && !headlessOn && (!quitting || runSince < 0) && SaveService.stop(appContext)
+                 && SaveService.swiped && (a == null || a.isDestroyed())) Native.quit();   // swiped away mid-save: the save is done, end as the swipe meant
         // quiet time counts only while the game runs (held in the background it cannot write);
         // shortcut: 30 s cap of running in case the game keeps writing, e.g. a save the player never finished
         if (quitting && a != null && runSince >= 0 && (now - Math.max(writeAt, runSince) > 2000 || now - runSince > 30000)) { a.endGame(); return; }
@@ -563,8 +573,8 @@ public class GameActivity extends Activity implements TouchPad.Sink {
                 noteWrites();
                 long now = android.os.SystemClock.uptimeMillis();
                 // a save under way (or a quit finishing one): the game runs on with no screen until the card is
-                // quiet, so a save is not left half done while the app waits in the background. Swiping the app
-                // away during those few seconds still ends it (shortcut: no foreground service keeps it alive).
+                // quiet, so a save is not left half done while the app waits in the background. SaveService,
+                // started when the writes began, keeps the app alive if it is swiped away meanwhile.
                 // Held by the menu or the start screen, "under way" is judged from when it was held.
                 long ref = started && (menuOpen || !playing) ? menuSince : now;
                 if ((quitting || ref - writeAt < 3000) && Native.headless(true)) {

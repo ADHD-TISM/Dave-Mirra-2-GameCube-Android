@@ -5,6 +5,8 @@
     <uses-feature android:glEsVersion="0x00030000" android:required="true" />
     <uses-feature android:name="android.hardware.gamepad" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <!-- SaveService: keeps the app alive while the game writes its memory card -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <application android:label="Dave Mirra 2 GC" android:debuggable="true" android:extractNativeLibs="true"
                  android:allowBackup="false" android:hasCode="true" android:isGame="true" android:appCategory="game">
         <activity android:name=".GameActivity" android:exported="true" android:screenOrientation="sensorLandscape"
@@ -15,5 +17,6 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <service android:name=".SaveService" android:exported="false" android:foregroundServiceType="shortService" />
     </application>
 </manifest>
