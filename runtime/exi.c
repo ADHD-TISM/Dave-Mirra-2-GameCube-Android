@@ -96,7 +96,9 @@ static void card_open(void) {
     }
 }
 
+int card_writes;   /* card writes so far: the phone app waits for these to stop before it quits */
 static void card_save(uint32_t off, uint32_t n) {
+    __atomic_fetch_add(&card_writes, 1, __ATOMIC_RELAXED);
     if (!card_file) return;
     fseek(card_file, (long)off, SEEK_SET);
     fwrite(card + off, 1, n, card_file);

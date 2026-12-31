@@ -62,6 +62,13 @@ JNIEXPORT void JNICALL Java_dm2gc_app_Native_pause(JNIEnv *e, jclass c, jboolean
     android_audio_pause(on);
 }
 
+/* How many memory card writes the game has made: a save is many writes over several frames. */
+JNIEXPORT jint JNICALL Java_dm2gc_app_Native_cardWrites(JNIEnv *e, jclass c) {
+    (void)e; (void)c;
+    extern int card_writes;
+    return __atomic_load_n(&card_writes, __ATOMIC_RELAXED);
+}
+
 /* The in-game menu's volume, 0-10: the mixer reads it for each buffer. */
 JNIEXPORT void JNICALL Java_dm2gc_app_Native_volume(JNIEnv *e, jclass c, jint v) {
     (void)e; (void)c;

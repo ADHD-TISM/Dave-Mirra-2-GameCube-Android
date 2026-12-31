@@ -34,7 +34,8 @@ public class GameActivity extends Activity implements TouchPad.Sink {
     private android.widget.FrameLayout gameRoot;
     private SurfaceView gameView;
     private View menu;
-    private long menuSince, startSince, startUntil;
+    private static long menuSince;          // when the game was last held (static: a recreated screen keeps it)
+    private long startSince, startUntil;
     private int keys;                       // buttons held on keys (pad buttons and keyboard)
     private float sx, sy, cx, cy, lt, rt, hatX, hatY;
     private int touchButtons; private float touchX, touchY;   // the on-screen controls
@@ -181,7 +182,7 @@ public class GameActivity extends Activity implements TouchPad.Sink {
             if (importing != null) return;
             if (!started) finishAndRemoveTask();
             else if (quit.getText().toString().equals("Quit")) quit.setText("Lose unsaved progress?");   // a second press quits
-            else endGame();
+            else quitGame();
         });
         front.addView(quit, at(-2, -2, Gravity.RIGHT | Gravity.TOP, 0, 36, 64, 0));
         quit.setMinWidth(Look.px(110));
@@ -190,6 +191,40 @@ public class GameActivity extends Activity implements TouchPad.Sink {
     private void endGame() {
         finishAndRemoveTask();
         Native.quit();
+    }
+
+    // A save is many card writes over several frames, and the menu holds the game between frames: quitting
+    // then could cut one off. So if the card was written just before the game was held, the game runs on
+    // (no sound, no input) under a notice until the card has been quiet for 2 s, then the app closes.
+    private static int writes;
+    private static long writeAt = -100000, runSince = -1;   // when the count last rose; since when the game runs on to finish (-1: held)
+    private static boolean quitting;
+    private static final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+    private static void noteWrites() {
+        int w = Native.cardWrites();
+        if (w != writes) { writes = w; writeAt = android.os.SystemClock.uptimeMillis(); }
+    }
+    private static final Runnable watch = new Runnable() { @Override public void run() {
+        noteWrites();
+        long now = android.os.SystemClock.uptimeMillis();
+        GameActivity a = self;
+        // quiet time counts only while the game runs (held in the background it cannot write);
+        // shortcut: 30 s cap of running in case the game keeps writing, e.g. a save the player never finished
+        if (quitting && a != null && runSince >= 0 && (now - Math.max(writeAt, runSince) > 2000 || now - runSince > 30000)) { a.endGame(); return; }
+        main.postDelayed(this, 200);
+    } };
+
+    private void quitGame() {
+        noteWrites();
+        if (menuSince - writeAt > 3000) { endGame(); return; }   // no save under way when the game was held
+        quitting = true; menuOpen = true;
+        if (!playing) {   // the start screen: the game needs its screen back to run
+            play(getExternalFilesDir(null), new File(Pack.dir(this), "game.iso"), new File(Pack.dir(this), "libgame.so"), false);
+            return;
+        }
+        showMenu(0);
+        android.view.Surface s = gameView.getHolder().getSurface();
+        if (s.isValid()) { Native.surface(s); runSince = android.os.SystemClock.uptimeMillis(); }
     }
 
     // ---- settings: kept on the phone, given to the game as the PC launcher gives them ----
@@ -298,6 +333,7 @@ public class GameActivity extends Activity implements TouchPad.Sink {
     }
 
     private void closeMenu() {
+        if (quitting) return;   // the save is being finished: the app closes by itself
         menuOpen = false;
         gameRoot.removeView(menu);
         menu = null;
@@ -323,7 +359,8 @@ public class GameActivity extends Activity implements TouchPad.Sink {
         Look.scale(this);
         if (menu != null) gameRoot.removeView(menu);
         touch.setVisibility(View.INVISIBLE);
-        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);   // paused: let the screen turn off
+        if (quitting) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);   // the save is being finished
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);   // paused: let the screen turn off
         android.widget.FrameLayout back = new android.widget.FrameLayout(this);
         back.setBackgroundColor(Look.alpha(0x081030, 150));
         back.setClickable(true);   // no touch reaches the controls underneath
@@ -358,7 +395,9 @@ public class GameActivity extends Activity implements TouchPad.Sink {
         panel.leftMargin = Look.px(24);
         line.addView(sv, panel);
 
-        if ("Display".equals(section)) {
+        if (quitting) {
+            row(rows, "Finishing the save", "The game is writing to its memory card. The app closes when it is done.");
+        } else if ("Display".equals(section)) {
             settingRows(rows, false, this::showMenu);
             menuButton(rows, 20, advanced ? "Fewer options" : "More options", () -> { advanced = !advanced; showMenu(20); });
         } else if ("Sound".equals(section)) {
@@ -378,7 +417,7 @@ public class GameActivity extends Activity implements TouchPad.Sink {
         } else if (confirmExit) {
             row(rows, "Exit game?", "Unsaved progress is lost. Save in the game first.");
             menuButton(rows, 113, "Cancel", () -> { confirmExit = false; showMenu(112); });
-            menuButton(rows, 114, "Exit game", this::endGame);
+            menuButton(rows, 114, "Exit game", this::quitGame);
         } else {
             menuButton(rows, 110, "Resume", this::closeMenu);
             menuButton(rows, 111, "Exit to start screen", this::exitToStart);
@@ -485,14 +524,16 @@ public class GameActivity extends Activity implements TouchPad.Sink {
         fullScreen(v);
         gameRoot = root;
         gameView = v;
-        if (menuOpen) showMenu(110);   // a screen made again while the menu was up
+        if (menuOpen || quitting) showMenu(110);   // a screen made again while the menu was up
         v.getHolder().addCallback(new SurfaceHolder.Callback() {
             @Override public void surfaceCreated(SurfaceHolder sh) {
-                if (started && menuOpen) return;   // the game stays held until the menu closes
+                if (started && menuOpen && !quitting) return;   // the game stays held until the menu closes
                 Native.surface(sh.getSurface());
-                Native.pause(false);
+                if (!quitting) Native.pause(false);   // finishing a save before quitting: no sound
+                else runSince = android.os.SystemClock.uptimeMillis();
                 if (started) return;
                 started = true;
+                main.postDelayed(watch, 200);
                 // the game code may not run from shared storage: copy it into the app's own folder
                 File local = lib;
                 if (copyLib) {
@@ -514,6 +555,7 @@ public class GameActivity extends Activity implements TouchPad.Sink {
             @Override public void surfaceDestroyed(SurfaceHolder sh) {
                 Native.pause(true);
                 Native.surface(null);   // returns once the game has let it go
+                runSince = -1;          // held: a save being finished waits for the player to come back
             }
             @Override public void surfaceChanged(SurfaceHolder sh, int f, int w, int h) {}
         });

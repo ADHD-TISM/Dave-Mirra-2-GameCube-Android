@@ -10,6 +10,8 @@ final class Native {
     static native void pause(boolean on);
     /** The game's volume, 0-10, applied at once. */
     static native void volume(int v);
+    /** Memory card writes so far (it rises while the game saves). */
+    static native int cardWrites();
     /** Pad 1: GameCube buttons (Pad.B_*), sticks 0-255 centred on 128, triggers 0-255. */
     static native void pad(int buttons, int sx, int sy, int cx, int cy, int l, int r);
     /** Ends the game's process at once. */
