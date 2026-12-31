@@ -8,6 +8,8 @@ final class Native {
     static native void surface(android.view.Surface s);
     /** The app goes to the background (true) or is back (false). */
     static native void pause(boolean on);
+    /** The game's volume, 0-10, applied at once. */
+    static native void volume(int v);
     /** Pad 1: GameCube buttons (Pad.B_*), sticks 0-255 centred on 128, triggers 0-255. */
     static native void pad(int buttons, int sx, int sy, int cx, int cy, int l, int r);
     /** Ends the game's process at once. */

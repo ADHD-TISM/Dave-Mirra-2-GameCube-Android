@@ -10,7 +10,7 @@ import android.view.View;
 
 /** On-screen GameCube controls (after the PS2 port's TouchPad): a stick on the left (also the
  *  d-pad), the big A with B, X and Y around it on the right, L and R in the top corners, Z
- *  under R, and Start. They hide while a real pad is used; a touch brings them back. */
+ *  under R, and Select and Start (both together: the app's menu). They hide while a real pad is used; a touch brings them back. */
 final class TouchPad extends View {
     interface Sink { void touch(int buttons, float sx, float sy); }
     private static final int STICK = -1;
@@ -23,12 +23,14 @@ final class TouchPad extends View {
         new Btn(GameActivity.B_X, "X", true, 0xffd0d0d0), new Btn(GameActivity.B_Y, "Y", true, 0xffd0d0d0),
         new Btn(GameActivity.B_L, "L", false, 0), new Btn(GameActivity.B_R, "R", false, 0),
         new Btn(GameActivity.B_Z, "Z", false, 0xff8a6ad8), new Btn(GameActivity.B_START, "START", false, 0),
+        new Btn(GameActivity.B_SELECT, "SELECT", false, 0),
     };
     private final Sink sink;
     private final SparseArray<Integer> owner = new SparseArray<>();   // pointer id -> button bit, or STICK
     private int stickId = -1, held;
-    private float sx, sy, kx, ky, unit;
+    private float sx, sy, kx, ky, hx, hy, unit;   // stick centre, knob, home (the locked place)
     private boolean hidden;
+    boolean locked;   // the stick stays at home instead of following the thumb
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), line = new Paint(Paint.ANTI_ALIAS_FLAG), text = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     TouchPad(Context c, Sink sink) {
@@ -43,7 +45,18 @@ final class TouchPad extends View {
     /** A real pad was used: hide (and let go of everything). */
     void padUsed() {
         if (hidden) return;
-        hidden = true; held = 0; stickId = -1; owner.clear();
+        hidden = true;
+        release();
+    }
+
+    void setLocked(boolean l) {
+        locked = l;
+        if (stickId < 0) { sx = kx = hx; sy = ky = hy; invalidate(); }   // show it at home at once
+    }
+
+    /** Lets go of everything, fingers still down included. */
+    void release() {
+        held = 0; stickId = -1; owner.clear(); kx = sx; ky = sy;
         sink.touch(0, 0, 0);
         invalidate();
     }
@@ -58,8 +71,9 @@ final class TouchPad extends View {
         rect(4, 1.4f * u, 0.8f * u, 1.0f * u, 0.45f * u);  // L
         rect(5, w - 1.4f * u, 0.8f * u, 1.0f * u, 0.45f * u); // R
         rect(6, w - 1.4f * u, 2.0f * u, 0.7f * u, 0.38f * u); // Z
-        rect(7, w / 2f, h - 0.7f * u, 0.9f * u, 0.38f * u);  // START
-        sx = kx = 2.4f * u; sy = ky = h - 2.6f * u;
+        rect(7, w / 2f + u, h - 0.7f * u, 0.9f * u, 0.38f * u);  // START
+        rect(8, w / 2f - u, h - 0.7f * u, 0.9f * u, 0.38f * u);  // SELECT
+        sx = kx = hx = 2.4f * u; sy = ky = hy = h - 2.6f * u;
         line.setStrokeWidth(Math.max(2, u / 20));
     }
     private void circle(int i, float x, float y, float r) { btns[i].r.set(x - r, y - r, x + r, y + r); }
@@ -79,7 +93,9 @@ final class TouchPad extends View {
             float x = e.getX(i), y = e.getY(i);
             int b = hit(x, y);
             if (b != 0) owner.put(id, b);
-            else if (x < getWidth() / 2f && y > getHeight() * 0.3f && stickId < 0) {   // the stick starts where the thumb lands
+            else if (locked && stickId < 0 && Math.hypot(x - hx, y - hy) < 2.2f * unit) {   // locked: a touch on or near the stick
+                stickId = id; owner.put(id, STICK); sx = hx; sy = hy; kx = x; ky = y;
+            } else if (!locked && x < getWidth() / 2f && y > getHeight() * 0.3f && stickId < 0) {   // the stick starts where the thumb lands
                 stickId = id; owner.put(id, STICK); sx = kx = x; sy = ky = y;
             }
         } else if (a == MotionEvent.ACTION_MOVE) {

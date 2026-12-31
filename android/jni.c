@@ -62,6 +62,13 @@ JNIEXPORT void JNICALL Java_dm2gc_app_Native_pause(JNIEnv *e, jclass c, jboolean
     android_audio_pause(on);
 }
 
+/* The in-game menu's volume, 0-10: the mixer reads it for each buffer. */
+JNIEXPORT void JNICALL Java_dm2gc_app_Native_volume(JNIEnv *e, jclass c, jint v) {
+    (void)e; (void)c;
+    extern int audio_volume;
+    __atomic_store_n(&audio_volume, v < 0 ? 0 : v > 10 ? 10 : v, __ATOMIC_RELAXED);   /* read by the game thread */
+}
+
 /* Pad 1 in GameCube terms: buttons (B_* bits), sticks 0-255 centred on 128, triggers 0-255. */
 JNIEXPORT void JNICALL Java_dm2gc_app_Native_pad(JNIEnv *e, jclass c, jint buttons, jint sx, jint sy, jint cx, jint cy, jint l, jint r) {
     (void)e; (void)c;
